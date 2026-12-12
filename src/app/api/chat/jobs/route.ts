@@ -1,6 +1,6 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth";
-import { parseChatRequestBody, startChatJob } from "@/lib/chat-jobs";
+import { parseChatRequestBody, startChatJobWithTask } from "@/lib/chat-jobs";
 
 export async function POST(req: Request) {
   const session = await getServerSession(req.headers);
@@ -23,6 +23,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: parsed.error }, { status: 400 });
   }
 
-  const job = startChatJob(parsed.data);
+  const { job, done } = startChatJobWithTask(parsed.data);
+  after(() => done);
   return NextResponse.json({ job }, { status: 202 });
 }

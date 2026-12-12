@@ -1,4 +1,4 @@
-import { compileFloorplan } from "./geometry";
+import { compileFloorplan, type WallPolygon } from "./geometry";
 import type {
   Beam,
   BuildingPlan,
@@ -197,7 +197,7 @@ function buildObstacleBoxes(plan: Floorplan) {
     wallId: w.wallId,
     box: aabbFromPoints(w.points),
   }));
-  const doorBoxes = compiled.doors.map((d) => ({
+  const rawDoorBoxes = compiled.doors.map((d) => ({
     openingId: d.openingId,
     box: shrinkBox(
       aabbFromPoints([
@@ -205,14 +205,24 @@ function buildObstacleBoxes(plan: Floorplan) {
         d.arc.startPoint,
         d.arc.endPoint,
       ]),
-      0.05
+      0.01
     ),
+  }));
+  const doorBoxes = rawDoorBoxes.map((d) => ({
+    openingId: d.openingId,
+    box: shrinkBox(d.box, 0.04),
   }));
   const colBoxes = compiled.columns.map((c) => ({
     id: c.id,
     box: aabbFromPoints(c.points),
   }));
-  return { wallBoxes, doorBoxes, colBoxes };
+  return {
+    wallBoxes,
+    doorBoxes,
+    rawDoorBoxes,
+    colBoxes,
+    wallPolygons: compiled.wallPolygons,
+  };
 }
 
 function checkColumnAlignmentAndOpenings(
@@ -500,15 +510,86 @@ function findUnwalledRoomSides(room: Room, walls: Wall[]): string[] {
   return missing;
 }
 
+function wallPolyCenterline(poly: WallPolygon): {
+  p1: [number, number];
+  p2: [number, number];
+  len: number;
+} {
+  const p1: [number, number] = [
+    (poly.points[0][0] + poly.points[3][0]) / 2,
+    (poly.points[0][1] + poly.points[3][1]) / 2,
+  ];
+  const p2: [number, number] = [
+    (poly.points[1][0] + poly.points[2][0]) / 2,
+    (poly.points[1][1] + poly.points[2][1]) / 2,
+  ];
+  return { p1, p2, len: Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) };
+}
+
+function checkDoorToDoorAndFloatingWalls(
+  plan: Floorplan,
+  doorBoxes: Array<{ openingId: string; box: AABB }>,
+  wallPolygons: WallPolygon[]
+): SpatialViolation[] {
+  const violations: SpatialViolation[] = [];
+
+  for (let i = 0; i < doorBoxes.length; i++) {
+    for (let j = i + 1; j < doorBoxes.length; j++) {
+      if (intersects(doorBoxes[i].box, doorBoxes[j].box)) {
+        violations.push({
+          fixtureId: doorBoxes[i].openingId,
+          reason: `Door "${doorBoxes[i].openingId}" swing collides with door "${doorBoxes[j].openingId}"; separate doors or reverse swing direction.`,
+        });
+      }
+    }
+  }
+
+  const segs = wallPolygons.map((poly) => ({
+    wallId: poly.wallId,
+    ...wallPolyCenterline(poly),
+  }));
+  const wallKindById = new Map<string, Wall["kind"]>();
+  for (const w of plan.walls) wallKindById.set(w.id, w.kind);
+  const cols = plan.columns ?? [];
+
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
+    if (wallKindById.get(seg.wallId) !== "interior") continue;
+    if (seg.len >= 0.85) continue;
+
+    const endpointConnected = (pt: [number, number]): boolean => {
+      for (let j = 0; j < segs.length; j++) {
+        if (j === i) continue;
+        const o = segs[j];
+        if (pointToSegmentDist(pt[0], pt[1], o.p1[0], o.p1[1], o.p2[0], o.p2[1]) <= 0.25) {
+          return true;
+        }
+      }
+      return cols.some((c) => Math.hypot(pt[0] - c.x, pt[1] - c.y) <= 0.25);
+    };
+
+    if (!endpointConnected(seg.p1) && !endpointConnected(seg.p2)) {
+      violations.push({
+        fixtureId: seg.wallId,
+        reason: `Wall "${seg.wallId}" has a disconnected floating stub (${seg.len.toFixed(2)} m); extend interior walls cleanly to meet adjacent walls without floating islands.`,
+      });
+    }
+  }
+
+  return violations;
+}
+
 export function checkFloorBuildability(
   plan: Floorplan,
   instruction = ""
 ): SpatialViolation[] {
   const overrides = parseCustomerOverrides(instruction);
-  const { wallBoxes, doorBoxes, colBoxes } = buildObstacleBoxes(plan);
+  const { wallBoxes, doorBoxes, rawDoorBoxes, colBoxes, wallPolygons } =
+    buildObstacleBoxes(plan);
   const violations: SpatialViolation[] = [
     ...checkColumnAlignmentAndOpenings(plan, doorBoxes),
     ...checkRoomsAndCirculation(plan, overrides),
+    ...checkDoorToDoorAndFloatingWalls(plan, rawDoorBoxes, wallPolygons),
   ];
 
   const fixtures = plan.fixtures ?? [];

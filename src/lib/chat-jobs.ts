@@ -122,8 +122,11 @@ SPATIAL & STRUCTURAL COMMONSENSE RULES (ENFORCED SERVER-SIDE):
    - Bedroom and bathroom/CR doors must open onto a central hallway, foyer, or living zone — NEVER directly into a dedicated kitchen.
    - Any HALLWAY / CORRIDOR must be a real central circulation spine serving at least 2 doors (connecting bedrooms/bathroom to the living/entry zone) — NEVER a fake dead-end box carved above a kitchen.
    - Upper floors (elevation > 0) MUST NOT have an exterior door on an outer wall unless opening onto a BALCONY room.
+   - Never let two door swing arcs collide (e.g. front entry door and bathroom door); separate door positions or swing one inward.
+   - Never leave disconnected floating wall stubs; every interior wall segment must connect cleanly to another wall.
 4. FURNITURE & FIXTURE CLEARANCE:
    - Place every fixture strictly inside its room's interior bounds ([room.x + 0.04, room.x + room.width - 0.04]).
+   - Place wall-mounted fixtures (kitchen-counter, toilet, sink, shower) flush against a wall (0.04–0.10 m gap), never floating in the middle of the room.
    - Account for drawn chairs around dining tables (+0.40 m top & bottom) and desks (+0.45 m bottom).
    - Never overlap walls, structural columns, door swing arcs, or other fixtures (only "sink" and "stove" may sit on top of a "kitchen-counter").`;
 
@@ -164,6 +167,44 @@ function extractJsonText(raw: string): string {
   const trimmed = raw.trim();
   const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   return fenced ? fenced[1].trim() : trimmed;
+}
+
+const STREAM_SECTION_LABELS: Array<[string, string]> = [
+  ['"fixtures"', "Placing furniture, plumbing & stairs"],
+  ['"beams"', "Laying out RC columns, beams & grid"],
+  ['"columns"', "Laying out RC columns, beams & grid"],
+  ['"grid"', "Laying out RC columns, beams & grid"],
+  ['"rooms"', "Defining room zones & labels"],
+  ['"openings"', "Placing doors, windows & passages"],
+  ['"walls"', "Drafting exterior & interior walls"],
+];
+
+export function describeDraftStreamProgress(
+  rawContent: string,
+  reasoningChars: number,
+  attempt: number
+): string {
+  const suffix = attempt > 0 ? ` (attempt ${attempt + 1}/3)` : "";
+  if (rawContent.length > 0) {
+    let label = "Streaming architectural blueprint JSON";
+    let bestIdx = -1;
+    for (const [token, desc] of STREAM_SECTION_LABELS) {
+      const idx = rawContent.lastIndexOf(token);
+      if (idx > bestIdx) {
+        bestIdx = idx;
+        label = desc;
+      }
+    }
+    const kb = (rawContent.length / 1024).toFixed(1);
+    return `${label} (${kb} KB)${suffix}`;
+  }
+  if (reasoningChars > 0) {
+    const k = (reasoningChars / 1000).toFixed(1);
+    return `Reasoning through spatial layout (${k}k chars)${suffix}`;
+  }
+  return attempt === 0
+    ? "Generating architectural rooms, openings & structural grid"
+    : `Refining layout after validation/collision check${suffix}`;
 }
 
 export async function runFloorplanGeneration(
@@ -210,6 +251,8 @@ export async function runFloorplanGeneration(
   const client = new OpenAI({
     apiKey,
     baseURL: process.env.OPENAI_BASE_URL?.trim() || undefined,
+    maxRetries: 0,
+    timeout: Number(process.env.OPENAI_TIMEOUT_MS) || 300_000,
   });
 
   const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
@@ -245,17 +288,57 @@ export async function runFloorplanGeneration(
         : `Refining layout after validation/collision check (attempt ${attempt + 1}/3)`
     );
 
-    const completion = await client.chat.completions.create(
+    const stream = await client.chat.completions.create(
       {
         model: process.env.OPENAI_MODEL?.trim() || "gpt-4o-mini",
         response_format: { type: "json_object" },
         temperature: 0.2,
+        stream: true,
         messages,
       },
       { signal: hooks?.signal }
     );
 
-    const rawContent = completion.choices[0]?.message?.content;
+    let rawContent = "";
+    let reasoningChars = 0;
+    let lastEmitAt = Date.now();
+    let lastSection = "";
+
+    for await (const chunk of stream) {
+      if (hooks?.signal?.aborted) {
+        throw new Error("Generation cancelled.");
+      }
+      const delta = chunk.choices[0]?.delta as
+        | {
+            content?: string | null;
+            reasoning_content?: string | null;
+            reasoning?: string | null;
+          }
+        | undefined;
+      if (!delta) continue;
+      if (typeof delta.content === "string" && delta.content.length > 0) {
+        rawContent += delta.content;
+      }
+      const rText =
+        typeof delta.reasoning_content === "string"
+          ? delta.reasoning_content
+          : typeof delta.reasoning === "string"
+            ? delta.reasoning
+            : "";
+      if (rText) {
+        reasoningChars += rText.length;
+      }
+
+      const detail = describeDraftStreamProgress(rawContent, reasoningChars, attempt);
+      const sectionKey = detail.split(" (")[0];
+      const now = Date.now();
+      if (sectionKey !== lastSection || now - lastEmitAt >= 350) {
+        lastSection = sectionKey;
+        lastEmitAt = now;
+        emit("draft", detail);
+      }
+    }
+
     if (!rawContent) {
       emit("all_done");
       return {
@@ -709,11 +792,11 @@ export function parseChatRequestBody(raw: unknown):
   };
 }
 
-export function startChatJob(params: {
+export function startChatJobWithTask(params: {
   message: string;
   building: BuildingPlan | null;
   activeFloorId: string;
-}): ChatJob {
+}): { job: ChatJob; done: Promise<void> } {
   const map = getJobMap();
   pruneExpiredJobs(map);
 
@@ -731,7 +814,7 @@ export function startChatJob(params: {
   const entry: StoredJobEntry = { job, controller };
   map.set(job.id, entry);
 
-  void runFloorplanGeneration(params, {
+  const done = runFloorplanGeneration(params, {
     signal: controller.signal,
     onStep(stage, steps) {
       if (entry.job.status !== "running") return;
@@ -766,7 +849,15 @@ export function startChatJob(params: {
       entry.job.updatedAt = Date.now();
     });
 
-  return structuredClone(job);
+  return { job: structuredClone(job), done };
+}
+
+export function startChatJob(params: {
+  message: string;
+  building: BuildingPlan | null;
+  activeFloorId: string;
+}): ChatJob {
+  return startChatJobWithTask(params).job;
 }
 
 export function getChatJob(jobId: string): ChatJob | null {

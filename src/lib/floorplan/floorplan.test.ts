@@ -25,7 +25,11 @@ import {
   loadProjectStore,
   saveProjectStore,
 } from "../projects";
-import { getChatJob, startChatJob } from "../chat-jobs";
+import {
+  describeDraftStreamProgress,
+  getChatJob,
+  startChatJob,
+} from "../chat-jobs";
 
 describe("multi-floor BuildingPlan schema & preservation merge", () => {
   it("validates all building presets including the 2-storey house", () => {
@@ -541,5 +545,59 @@ describe("resilient dimensions & server background chat jobs", () => {
     expect(
       unrequestedReasons.some((r) => /missing a stairs fixture/i.test(r))
     ).toBe(true);
+  });
+
+  it("reports real-time reasoning and streaming JSON section progress details", () => {
+    expect(describeDraftStreamProgress("", 1800, 0)).toContain(
+      "Reasoning through spatial layout (1.8k chars)"
+    );
+    expect(describeDraftStreamProgress('{"walls":[', 1800, 0)).toContain(
+      "Drafting exterior & interior walls"
+    );
+    expect(describeDraftStreamProgress('{"walls":[],"openings":[', 0, 0)).toContain(
+      "Placing doors, windows & passages"
+    );
+    expect(describeDraftStreamProgress('{"walls":[],"openings":[],"rooms":[', 0, 0)).toContain(
+      "Defining room zones & labels"
+    );
+    expect(describeDraftStreamProgress('{"rooms":[],"columns":[', 0, 0)).toContain(
+      "Laying out RC columns, beams & grid"
+    );
+    expect(describeDraftStreamProgress('{"columns":[],"fixtures":[', 0, 1)).toContain(
+      "Placing furniture, plumbing & stairs"
+    );
+    expect(describeDraftStreamProgress('{"columns":[],"fixtures":[', 0, 1)).toContain(
+      "(attempt 2/3)"
+    );
+  });
+
+  it("flags colliding door swings and disconnected floating wall stubs while keeping presets clean", () => {
+    const violations = checkFloorBuildability({
+      title: "Colliding Doors & Stub",
+      unit: "m",
+      width: 11.0,
+      height: 8.0,
+      walls: [
+        { id: "ext-south", x1: 0.1, y1: 0.1, x2: 10.9, y2: 0.1, thickness: 0.2, kind: "exterior" },
+        { id: "ext-north", x1: 0.1, y1: 7.9, x2: 10.9, y2: 7.9, thickness: 0.2, kind: "exterior" },
+        { id: "ext-west", x1: 0.1, y1: 0.2, x2: 0.1, y2: 7.8, thickness: 0.2, kind: "exterior" },
+        { id: "ext-east", x1: 10.9, y1: 0.2, x2: 10.9, y2: 7.8, thickness: 0.2, kind: "exterior" },
+        { id: "part-hall-west", x1: 5.5, y1: 0.2, x2: 5.5, y2: 2.4, thickness: 0.12, kind: "interior" },
+        { id: "part-hall-living", x1: 5.5, y1: 3.2, x2: 5.5, y2: 7.8, thickness: 0.12, kind: "interior" },
+      ],
+      openings: [
+        { id: "door-entry", wallId: "ext-south", kind: "door", offset: 4.55, width: 0.9, swing: "in-left" },
+        { id: "door-bath", wallId: "part-hall-west", kind: "door", offset: 0.8, width: 0.75, swing: "in-left" },
+        { id: "passage-hall-living", wallId: "part-hall-living", kind: "passage", offset: 0.55, width: 1.1 },
+      ],
+      rooms: [
+        { id: "r-living", name: "LIVING / DINING", x: 0.2, y: 0.2, width: 10.6, height: 7.6 },
+      ],
+      fixtures: [],
+    });
+
+    const reasons = violations.map((v) => v.reason);
+    expect(reasons.some((r) => /swing collides with door/i.test(r))).toBe(true);
+    expect(reasons.some((r) => /disconnected floating stub/i.test(r))).toBe(true);
   });
 });

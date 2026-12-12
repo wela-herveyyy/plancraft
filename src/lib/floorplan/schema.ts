@@ -64,6 +64,16 @@ export interface Beam {
   width?: number;
 }
 
+export interface Slab {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  thicknessMm?: number;
+  label?: string;
+}
+
 export interface GridAxis {
   label: string;
   pos: number;
@@ -101,6 +111,7 @@ export interface Floorplan {
   rooms: Room[];
   columns?: Column[];
   beams?: Beam[];
+  slabs?: Slab[];
   grid?: GridSystem;
   fixtures?: Fixture[];
 }
@@ -385,6 +396,38 @@ export function validateFloorplan(
     }
   }
 
+  const slabs: Slab[] = [];
+  if (raw.slabs !== undefined) {
+    if (!Array.isArray(raw.slabs)) {
+      return { ok: false, error: "slabs must be an array." };
+    }
+    for (const item of raw.slabs) {
+      if (!item || typeof item !== "object") {
+        return { ok: false, error: "Each slab must be an object." };
+      }
+      const s = item as Record<string, unknown>;
+      if (
+        typeof s.id !== "string" ||
+        !s.id ||
+        !isFiniteNum(s.x) ||
+        !isFiniteNum(s.y) ||
+        !isFinitePositive(s.width) ||
+        !isFinitePositive(s.height)
+      ) {
+        return { ok: false, error: "Invalid slab fields." };
+      }
+      slabs.push({
+        id: s.id,
+        x: s.x,
+        y: s.y,
+        width: s.width,
+        height: s.height,
+        ...(isFinitePositive(s.thicknessMm) ? { thicknessMm: s.thicknessMm } : {}),
+        ...(typeof s.label === "string" && s.label.trim() ? { label: s.label.trim() } : {}),
+      });
+    }
+  }
+
   let grid: GridSystem | undefined;
   if (raw.grid !== undefined && raw.grid !== null) {
     if (typeof raw.grid !== "object") {
@@ -452,6 +495,7 @@ export function validateFloorplan(
       rooms,
       columns,
       beams,
+      ...(slabs.length > 0 ? { slabs } : {}),
       ...(grid ? { grid } : {}),
       fixtures,
     },
@@ -547,6 +591,7 @@ function mergeById<T extends { id: string }>(existing: T[], additions: T[]): T[]
 export interface FloorPatchOptions {
   appendFixtures?: unknown[];
   appendColumns?: unknown[];
+  appendSlabs?: unknown[];
   clearFields?: string[];
 }
 
@@ -587,6 +632,11 @@ export function mergeFloorPatch(
       : Array.isArray(p.beams) && p.beams.length > 0
         ? p.beams
         : existing.beams ?? [],
+    slabs: clear.has("slabs")
+      ? []
+      : Array.isArray(p.slabs) && p.slabs.length > 0
+        ? p.slabs
+        : existing.slabs ?? [],
     grid: clear.has("grid")
       ? undefined
       : p.grid && typeof p.grid === "object"
@@ -604,6 +654,14 @@ export function mergeFloorPatch(
     mergedCandidate.columns = mergeById(
       baseCols,
       options.appendColumns as Column[]
+    );
+  }
+
+  if (Array.isArray(options.appendSlabs) && options.appendSlabs.length > 0) {
+    const baseSlabs = (mergedCandidate.slabs as Slab[]) ?? [];
+    mergedCandidate.slabs = mergeById(
+      baseSlabs,
+      options.appendSlabs as Slab[]
     );
   }
 

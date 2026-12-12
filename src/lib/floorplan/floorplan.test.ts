@@ -80,6 +80,26 @@ describe("multi-floor BuildingPlan schema & preservation merge", () => {
       expect(res.data.floors[0].title).toBe("Floor 1");
     }
   });
+
+  it("validates, merges, compiles, and exports structural slabs on S-SLAB", () => {
+    const baseFloor = PRESET_2BR_BUILDING.floors[0];
+    const merged = mergeFloorPatch(baseFloor, {}, {
+      appendSlabs: [{ id: "slab-1", x: 0.1, y: 0.1, width: 4.56, height: 3.96, thicknessMm: 120, label: "S-1" }],
+    });
+    expect(merged.ok).toBe(true);
+    if (merged.ok) {
+      const compiled = compileFloorplan(merged.data);
+      expect(compiled.slabs.length).toBe(1);
+      expect(compiled.slabs[0].label).toBe("S-1 (120mm)");
+      const dxf = exportToDxf(merged.data);
+      expect(dxf).toContain("S-SLAB");
+      expect(dxf).toContain("S-1 (120mm)");
+
+      const cleared = mergeFloorPatch(merged.data, {}, { clearFields: ["slabs"] });
+      expect(cleared.ok).toBe(true);
+      if (cleared.ok) expect(cleared.data.slabs?.length ?? 0).toBe(0);
+    }
+  });
 });
 
 describe("side-by-side compiler & multi-floor DXF export", () => {

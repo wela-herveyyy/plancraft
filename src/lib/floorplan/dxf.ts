@@ -117,6 +117,11 @@ function emitCompiledFloor(
     lines.push(...dxfText("S-GRID-BUB", g.bubble.cx + dx, g.bubble.cy, 0.2, g.label));
   }
 
+  for (const slab of compiled.slabs) {
+    lines.push(...dxfClosedPoly("S-SLAB", shiftPts(slab.points)));
+    lines.push(...dxfText("S-SLAB", slab.cx + dx, slab.cy, 0.14, slab.label));
+  }
+
   for (const beam of compiled.beams) {
     lines.push(...dxfLine("S-BEAM", beam.line1.x1 + dx, beam.line1.y1, beam.line1.x2 + dx, beam.line1.y2));
     lines.push(...dxfLine("S-BEAM", beam.line2.x1 + dx, beam.line2.y1, beam.line2.x2 + dx, beam.line2.y2));
@@ -247,7 +252,7 @@ export function exportBuildingToDxf(building: BuildingPlan): string {
     pair(0, "ENDTAB"),
     pair(0, "TABLE"),
     pair(2, "LAYER"),
-    pair(70, 13),
+    pair(70, 14),
     ...dxfLayer("A-WALL", 7),
     ...dxfLayer("A-WALL-HATCH", 8),
     ...dxfLayer("A-DOOR", 3),
@@ -258,6 +263,7 @@ export function exportBuildingToDxf(building: BuildingPlan): string {
     ...dxfLayer("S-GRID", 8),
     ...dxfLayer("S-GRID-BUB", 2),
     ...dxfLayer("S-BEAM", 6),
+    ...dxfLayer("S-SLAB", 9),
     ...dxfLayer("S-COLS", 1),
     ...dxfLayer("A-ANNO-TEXT", 7),
     ...dxfLayer("A-ANNO-DIMS", 2),

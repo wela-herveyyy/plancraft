@@ -30,6 +30,7 @@ Return ONLY a valid JSON object using this action protocol:
   "building": { ... },
   "appendFixtures": [ ... ],
   "appendColumns": [ ... ],
+  "appendSlabs": [ ... ],
   "clearFields": []
 }
 
@@ -42,7 +43,8 @@ CRITICAL RULES (MUST OBEY):
    - Set "action": "update_floor" and "targetFloorId" to the floor being edited.
    - To ADD furniture/fixtures without losing existing ones, put only the NEW items in "appendFixtures" (each with unique id, kind, x, y, width, height) and omit "floor.fixtures".
    - To ADD columns without losing existing ones, put only the NEW columns in "appendColumns" (each with unique id, x, y, width, depth) and omit "floor.columns".
-   - NEVER drop existing "columns", "beams", "grid", or "fixtures". Only include "clearFields": ["columns", "beams"] if the user explicitly asks to remove them.
+   - To ADD structural slabs without losing existing ones, put only the NEW slabs in "appendSlabs" (each with unique id, x, y, width, height, thicknessMm?, label?) and omit "floor.slabs".
+   - NEVER drop existing "columns", "beams", "slabs", "grid", or "fixtures". Only include "clearFields": ["columns", "beams"] if the user explicitly asks to remove them.
 3. DELETING A FLOOR:
    - Set "action": "delete_floor" and "targetFloorId".
 4. BLANK PROJECT OR FULL BUILDING REDESIGN ("replace everything", "start over", or when currentBuilding is null):
@@ -55,6 +57,7 @@ FloorLevel JSON fields:
 - rooms: [{ id, name, x, y, width, height, notes? }]
 - columns: [{ id, x, y, width, depth, label? }] (center x, y; 0.30 x 0.30 m)
 - beams: [{ id, x1, y1, x2, y2, width? }]
+- slabs: [{ id, x, y, width, height, thicknessMm?, label? }] (optional structural floor/roof slab panels between grid bays, e.g. label: "S-1", thicknessMm: 100)
 - grid: { xAxes: [{ label, pos }], yAxes: [{ label, pos }] }
 - fixtures: [{ id, kind: "bed"|"sofa"|"dining"|"desk"|"kitchen-counter"|"stove"|"sink"|"toilet"|"shower"|"stairs", x, y, width, height, label?, layout?: "straight"|"u-shaped", direction?: "up"|"down", underLabel? }]
 
@@ -84,6 +87,7 @@ interface AiResponsePayload {
   building?: unknown;
   appendFixtures?: unknown;
   appendColumns?: unknown;
+  appendSlabs?: unknown;
   clearFields?: unknown;
 }
 
@@ -472,6 +476,7 @@ export async function POST(req: Request) {
       const merged = mergeFloorPatch(existingFloor, patchObj, {
         appendFixtures: Array.isArray(parsed.appendFixtures) ? parsed.appendFixtures : undefined,
         appendColumns: Array.isArray(parsed.appendColumns) ? parsed.appendColumns : undefined,
+        appendSlabs: Array.isArray(parsed.appendSlabs) ? parsed.appendSlabs : undefined,
         clearFields: Array.isArray(parsed.clearFields)
           ? parsed.clearFields.filter((x): x is string => typeof x === "string")
           : undefined,

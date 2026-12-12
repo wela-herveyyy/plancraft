@@ -56,6 +56,14 @@ export interface CompiledBeam {
   line2: CompiledLine;
 }
 
+export interface CompiledSlab {
+  id: string;
+  points: [Point2D, Point2D, Point2D, Point2D];
+  cx: number;
+  cy: number;
+  label: string;
+}
+
 export interface CompiledGridLine {
   axis: "x" | "y";
   label: string;
@@ -106,6 +114,7 @@ export interface CompiledFloorplan {
   windows: CompiledWindow[];
   columns: CompiledColumn[];
   beams: CompiledBeam[];
+  slabs: CompiledSlab[];
   gridLines: CompiledGridLine[];
   fixtures: CompiledFixture[];
   labels: CompiledLabel[];
@@ -537,6 +546,18 @@ export function compileFloorplan(plan: Floorplan): CompiledFloorplan {
     ];
   });
 
+  const slabs: CompiledSlab[] = (plan.slabs ?? []).map((s, idx) => {
+    const baseLabel = s.label ?? `S-${idx + 1}`;
+    const label = s.thicknessMm ? `${baseLabel} (${s.thicknessMm}mm)` : baseLabel;
+    return {
+      id: s.id,
+      points: rectFromBox(s.x, s.y, s.width, s.height),
+      cx: s.x + s.width / 2,
+      cy: s.y + s.height / 2,
+      label,
+    };
+  });
+
   const bubbleRadius = 0.28;
   const gridLines: CompiledGridLine[] = [];
   if (plan.grid) {
@@ -647,6 +668,7 @@ export function compileFloorplan(plan: Floorplan): CompiledFloorplan {
     windows,
     columns,
     beams,
+    slabs,
     gridLines,
     fixtures,
     labels,

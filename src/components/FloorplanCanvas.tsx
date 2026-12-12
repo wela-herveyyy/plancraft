@@ -472,23 +472,39 @@ export function FloorplanCanvas({
                         </g>
                       ))}
 
-                    {/* Tie Beams */}
+                    {/* Structural Slabs */}
+                    {layers.structure &&
+                      compiled.slabs.map((slab) => (
+                        <polygon
+                          key={slab.id}
+                          points={slab.points.map(([x, y]) => `${x},${y}`).join(" ")}
+                          fill={isCad ? "rgba(56, 189, 248, 0.04)" : "rgba(148, 163, 184, 0.06)"}
+                          stroke={palette.structGrid}
+                          strokeWidth={0.014}
+                          strokeDasharray="0.12 0.06"
+                          pointerEvents="none"
+                        />
+                      ))}
+
+                    {/* Tie Beams (solid double lines) */}
                     {layers.structure &&
                       compiled.beams.map((beam) => (
                         <g
                           key={beam.id}
                           stroke={palette.beam}
                           strokeWidth={0.016}
-                          strokeDasharray="0.16 0.08"
                         >
                           <line x1={beam.line1.x1} y1={beam.line1.y1} x2={beam.line1.x2} y2={beam.line1.y2} />
                           <line x1={beam.line2.x1} y1={beam.line2.y1} x2={beam.line2.x2} y2={beam.line2.y2} />
                         </g>
                       ))}
 
-                    {/* Furniture, Stairs (A-STAIR), & Plumbing (A-PLMB) */}
-                    {layers.furniture &&
-                      compiled.fixtures.map((fx) => {
+                    {/* Furniture (A-FURN), Plumbing (A-PLMB), & Stairs (A-STAIR under Structure) */}
+                    {compiled.fixtures
+                      .filter((fx) =>
+                        fx.layer === "A-STAIR" ? layers.structure : layers.furniture
+                      )
+                      .map((fx) => {
                         const stroke =
                           fx.layer === "A-STAIR"
                             ? palette.stair
@@ -612,9 +628,30 @@ export function FloorplanCanvas({
                       </text>
                     ))}
 
-                  {/* Stair & Fixture Labels */}
-                  {layers.furniture &&
-                    compiled.fixtures.flatMap((fx) =>
+                  {/* Slab Labels */}
+                  {layers.structure &&
+                    compiled.slabs.map((slab) => (
+                      <text
+                        key={`${slab.id}-lbl`}
+                        x={slab.cx}
+                        y={-slab.cy}
+                        textAnchor="middle"
+                        dominantBaseline="central"
+                        fontSize={0.14}
+                        fontWeight={600}
+                        fill={palette.structGrid}
+                        pointerEvents="none"
+                      >
+                        {slab.label}
+                      </text>
+                    ))}
+
+                  {/* Stair (Structure) & Fixture (Furniture) Labels */}
+                  {compiled.fixtures
+                    .filter((fx) =>
+                      fx.layer === "A-STAIR" ? layers.structure : layers.furniture
+                    )
+                    .flatMap((fx) =>
                       fx.labels.map((lbl, i) => (
                         <text
                           key={`${fx.id}-lbl-${i}`}

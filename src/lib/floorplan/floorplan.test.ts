@@ -1,4 +1,8 @@
 import { describe, expect, it } from "bun:test";
+import {
+  checkFloorCollisions,
+  sanitizeCollidingFixtures,
+} from "./collisions";
 import { exportBuildingToDxf, exportToDxf } from "./dxf";
 import { compileBuildingPlan, compileFloorplan } from "./geometry";
 import { applyLocalEdit } from "./local-editor";
@@ -127,5 +131,39 @@ describe("local fallback editor", () => {
     expect(res.building.floors[0]).toEqual(PRESET_2BR_BUILDING.floors[0]);
     expect(res.building.floors[1].rooms.length).toBeGreaterThanOrEqual(4);
     expect(validateBuildingPlan(res.building).ok).toBe(true);
+  });
+});
+
+describe("spatial commonsense & collision checks", () => {
+  it("confirms all built-in presets have zero wall, door, column, or fixture collisions", () => {
+    for (const preset of BUILDING_PRESETS) {
+      for (const floor of preset.plan.floors) {
+        expect(checkFloorCollisions(floor)).toEqual([]);
+      }
+    }
+  });
+
+  it("detects wall penetration, door swing blocking, and overlapping furniture while allowing sink on counter", () => {
+    const floor = structuredClone(PRESET_2BR_BUILDING.floors[0]);
+    floor.fixtures = [
+      ...(floor.fixtures ?? []),
+      // Penetrates hallway vertical partition at x=4.66
+      { id: "bad-wall", kind: "desk", x: 4.3, y: 1.0, width: 1.0, height: 0.6 },
+      // Blocks main entry door swing (x: 5.15..6.10, y: 0.20..1.15)
+      { id: "bad-door", kind: "sofa", x: 5.2, y: 0.4, width: 0.8, height: 0.6 },
+      // Overlaps existing bed fx-bed1 (8.45..10.25, 0.45..2.45)
+      { id: "bad-overlap", kind: "desk", x: 8.6, y: 0.6, width: 1.0, height: 0.8 },
+    ];
+
+    const violations = checkFloorCollisions(floor);
+    expect(violations.some((v) => v.fixtureId === "bad-wall")).toBe(true);
+    expect(violations.some((v) => v.fixtureId === "bad-door")).toBe(true);
+    expect(violations.some((v) => v.fixtureId === "bad-overlap")).toBe(true);
+    // Existing sink/stove on kitchen counter must remain allowed
+    expect(violations.some((v) => v.fixtureId === "fx-k-sink")).toBe(false);
+
+    const sanitized = sanitizeCollidingFixtures(floor);
+    expect(sanitized.removed.length).toBe(3);
+    expect(checkFloorCollisions(sanitized.floor)).toEqual([]);
   });
 });

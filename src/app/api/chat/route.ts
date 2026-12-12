@@ -1,6 +1,10 @@
 import OpenAI from "openai";
 import { NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth";
+import {
+  checkFloorCollisions,
+  sanitizeCollidingFixtures,
+} from "@/lib/floorplan/collisions";
 import { applyLocalEdit } from "@/lib/floorplan/local-editor";
 import {
   floorplanToBuilding,
@@ -51,7 +55,12 @@ FloorLevel JSON fields:
 - columns: [{ id, x, y, width, depth, label? }] (center x, y; 0.30 x 0.30 m)
 - beams: [{ id, x1, y1, x2, y2, width? }]
 - grid: { xAxes: [{ label, pos }], yAxes: [{ label, pos }] }
-- fixtures: [{ id, kind: "bed"|"sofa"|"dining"|"desk"|"kitchen-counter"|"stove"|"sink"|"toilet"|"shower"|"stairs", x, y, width, height, label?, layout?: "straight"|"u-shaped", direction?: "up"|"down", underLabel? }]`;
+- fixtures: [{ id, kind: "bed"|"sofa"|"dining"|"desk"|"kitchen-counter"|"stove"|"sink"|"toilet"|"shower"|"stairs", x, y, width, height, label?, layout?: "straight"|"u-shaped", direction?: "up"|"down", underLabel? }]
+
+SPATIAL & COMMONSENSE RULES FOR FIXTURES (ENFORCED SERVER-SIDE):
+- Place every fixture strictly inside its room's interior bounds ([room.x + 0.04, room.x + room.width - 0.04]).
+- Never let a fixture intersect any wall, structural column, or another fixture (only "sink" and "stove" may sit on top of a "kitchen-counter").
+- Never place furniture, stairs, or plumbing inside any door's 90-degree swing arc clearance zone.`;
 
 type AiAction = "add_floor" | "update_floor" | "delete_floor" | "replace_building";
 
@@ -222,10 +231,37 @@ export async function POST(req: Request) {
           continue;
         }
 
+        const violations = validNew.data.floors.flatMap((fl) =>
+          checkFloorCollisions(fl).map((v) => `${fl.id}: ${v.reason}`)
+        );
+        if (violations.length > 0 && attempt === 0) {
+          lastValidationError = violations.join(" ");
+          messages.push(
+            { role: "assistant", content: rawContent },
+            {
+              role: "user",
+              content: `Fix these spatial collisions so no fixture intersects walls, columns, door swings, or other fixtures: ${violations.join(" ")}`,
+            }
+          );
+          continue;
+        }
+
+        const sanitizedFloors = validNew.data.floors.map((fl) =>
+          sanitizeCollidingFixtures(fl)
+        );
+        const removedCount = sanitizedFloors.reduce((s, r) => s + r.removed.length, 0);
+        const finalBuilding: BuildingPlan = {
+          ...validNew.data,
+          floors: sanitizedFloors.map((r) => r.floor),
+        };
+
         return NextResponse.json({
-          reply,
+          reply:
+            removedCount > 0
+              ? `${reply} (Skipped ${removedCount} fixture${removedCount > 1 ? "s" : ""} for wall/door clearance.)`
+              : reply,
           action: "replace_building",
-          building: validNew.data,
+          building: finalBuilding,
           mode: "openai" as const,
         });
       }
@@ -296,14 +332,31 @@ export async function POST(req: Request) {
           continue;
         }
 
+        const colViolations = checkFloorCollisions(validNew.data);
+        if (colViolations.length > 0 && attempt === 0) {
+          lastValidationError = colViolations.map((v) => v.reason).join(" ");
+          messages.push(
+            { role: "assistant", content: rawContent },
+            {
+              role: "user",
+              content: `Fix these spatial collisions on the new floor: ${lastValidationError}`,
+            }
+          );
+          continue;
+        }
+
+        const sanitized = sanitizeCollidingFixtures(validNew.data);
         const updatedBuilding: BuildingPlan = {
           ...current,
           title: nextTitle,
-          floors: [...structuredClone(current.floors), validNew.data],
+          floors: [...structuredClone(current.floors), sanitized.floor],
         };
 
         return NextResponse.json({
-          reply,
+          reply:
+            sanitized.removed.length > 0
+              ? `${reply} (Skipped ${sanitized.removed.length} fixture${sanitized.removed.length > 1 ? "s" : ""} for clearance.)`
+              : reply,
           action,
           building: updatedBuilding,
           mode: "openai" as const,
@@ -346,10 +399,34 @@ export async function POST(req: Request) {
           );
           continue;
         }
+        const violations = validReplacement.data.floors.flatMap((fl) =>
+          checkFloorCollisions(fl).map((v) => `${fl.id}: ${v.reason}`)
+        );
+        if (violations.length > 0 && attempt === 0) {
+          lastValidationError = violations.join(" ");
+          messages.push(
+            { role: "assistant", content: rawContent },
+            {
+              role: "user",
+              content: `Fix these spatial collisions so no fixture intersects walls, columns, door swings, or other fixtures: ${lastValidationError}`,
+            }
+          );
+          continue;
+        }
+        const sanitizedFloors = validReplacement.data.floors.map((fl) =>
+          sanitizeCollidingFixtures(fl)
+        );
+        const removedCount = sanitizedFloors.reduce((s, r) => s + r.removed.length, 0);
         return NextResponse.json({
-          reply,
+          reply:
+            removedCount > 0
+              ? `${reply} (Skipped ${removedCount} fixture${removedCount > 1 ? "s" : ""} for clearance.)`
+              : reply,
           action,
-          building: validReplacement.data,
+          building: {
+            ...validReplacement.data,
+            floors: sanitizedFloors.map((r) => r.floor),
+          },
           mode: "openai" as const,
         });
       }
@@ -391,12 +468,29 @@ export async function POST(req: Request) {
         continue;
       }
 
+      const colViolations = checkFloorCollisions(merged.data);
+      if (colViolations.length > 0 && attempt === 0) {
+        lastValidationError = colViolations.map((v) => v.reason).join(" ");
+        messages.push(
+          { role: "assistant", content: rawContent },
+          {
+            role: "user",
+            content: `Fix these spatial collisions so no fixture intersects walls, columns, door swings, or other fixtures: ${lastValidationError}`,
+          }
+        );
+        continue;
+      }
+
+      const sanitized = sanitizeCollidingFixtures(merged.data);
       const nextFloors = current.floors.map((f, idx) =>
-        idx === targetIdx ? merged.data : f
+        idx === targetIdx ? sanitized.floor : f
       );
 
       return NextResponse.json({
-        reply,
+        reply:
+          sanitized.removed.length > 0
+            ? `${reply} (Skipped ${sanitized.removed.length} fixture${sanitized.removed.length > 1 ? "s" : ""} for clearance.)`
+            : reply,
         action: "update_floor",
         building: { ...current, title: nextTitle, floors: nextFloors },
         mode: "openai" as const,

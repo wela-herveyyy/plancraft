@@ -323,11 +323,11 @@ const FLOOR_1_HOUSE: FloorLevel = {
       label: "UP",
       underLabel: "STORAGE (UNDER)",
     },
-    { id: "fx-k-counter", kind: "kitchen-counter", x: 4.2, y: 8.15, width: 3.4, height: 0.6 },
-    { id: "fx-k-sink", kind: "sink", x: 4.8, y: 8.22, width: 0.7, height: 0.45 },
-    { id: "fx-k-stove", kind: "stove", x: 6.4, y: 8.22, width: 0.7, height: 0.45 },
+    { id: "fx-k-counter", kind: "kitchen-counter", x: 5.45, y: 8.15, width: 2.3, height: 0.6 },
+    { id: "fx-k-sink", kind: "sink", x: 5.65, y: 8.22, width: 0.68, height: 0.45 },
+    { id: "fx-k-stove", kind: "stove", x: 6.75, y: 8.22, width: 0.7, height: 0.45 },
     { id: "fx-tb-toilet", kind: "toilet", x: 7.2, y: 3.25, width: 0.48, height: 0.65 },
-    { id: "fx-tb-sink", kind: "sink", x: 6.5, y: 3.25, width: 0.5, height: 0.4 },
+    { id: "fx-tb-sink", kind: "sink", x: 7.15, y: 4.4, width: 0.5, height: 0.4 },
   ],
 };
 

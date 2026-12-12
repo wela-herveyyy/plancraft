@@ -266,9 +266,38 @@ export function validateFloorplan(
   if (!Array.isArray(raw.walls) || raw.walls.length === 0) {
     return { ok: false, error: "Floorplan must contain at least one wall." };
   }
-  if (!Array.isArray(raw.openings) || !Array.isArray(raw.rooms)) {
-    return { ok: false, error: "openings and rooms must be arrays." };
-  }
+
+  const rawOpenings: unknown[] = Array.isArray(raw.openings)
+    ? raw.openings
+    : [
+        ...(Array.isArray(raw.doors)
+          ? raw.doors.map((d) =>
+              d && typeof d === "object"
+                ? { kind: "door", ...(d as Record<string, unknown>) }
+                : d
+            )
+          : []),
+        ...(Array.isArray(raw.windows)
+          ? raw.windows.map((w) =>
+              w && typeof w === "object"
+                ? { kind: "window", ...(w as Record<string, unknown>) }
+                : w
+            )
+          : []),
+        ...(Array.isArray(raw.passages)
+          ? raw.passages.map((p) =>
+              p && typeof p === "object"
+                ? { kind: "passage", ...(p as Record<string, unknown>) }
+                : p
+            )
+          : []),
+      ];
+
+  const rawRooms: unknown[] = Array.isArray(raw.rooms)
+    ? raw.rooms
+    : Array.isArray(raw.spaces)
+      ? raw.spaces
+      : [];
 
   const wallMap = new Map<string, { wall: Wall; length: number }>();
   const walls: Wall[] = [];
@@ -313,7 +342,7 @@ export function validateFloorplan(
   const openingsByWall = new Map<string, Array<{ start: number; end: number; id: string }>>();
   const openings: Opening[] = [];
 
-  for (const item of raw.openings) {
+  for (const item of rawOpenings) {
     if (!item || typeof item !== "object") {
       return { ok: false, error: "Each opening must be an object." };
     }
@@ -373,7 +402,7 @@ export function validateFloorplan(
   }
 
   const rooms: Room[] = [];
-  for (const item of raw.rooms) {
+  for (const item of rawRooms) {
     if (!item || typeof item !== "object") {
       return { ok: false, error: "Each room must be an object." };
     }

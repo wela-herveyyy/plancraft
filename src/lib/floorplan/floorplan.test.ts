@@ -600,4 +600,26 @@ describe("resilient dimensions & server background chat jobs", () => {
     expect(reasons.some((r) => /swing collides with door/i.test(r))).toBe(true);
     expect(reasons.some((r) => /disconnected floating stub/i.test(r))).toBe(true);
   });
+
+  it("normalizes missing openings/rooms or split doors/windows arrays instead of failing validation", () => {
+    const normalized = validateFloorplan({
+      title: "Split Openings Floor",
+      width: 8,
+      height: 6,
+      walls: [
+        { id: "w-s", x1: 0, y1: 0.1, x2: 8, y2: 0.1, thickness: 0.2, kind: "exterior" },
+      ],
+      doors: [
+        { id: "d-entry", wallId: "w-s", offset: 1.0, width: 0.9, swing: "in-left" },
+      ],
+      windows: [
+        { id: "win-1", wallId: "w-s", offset: 3.0, width: 1.5 },
+      ],
+    });
+    expect(normalized.ok).toBe(true);
+    if (normalized.ok) {
+      expect(normalized.data.openings.map((o) => o.kind)).toEqual(["door", "window"]);
+      expect(normalized.data.rooms).toEqual([]);
+    }
+  });
 });

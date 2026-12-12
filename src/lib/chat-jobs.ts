@@ -340,15 +340,36 @@ export async function runFloorplanGeneration(
     }
 
     if (!rawContent) {
-      emit("all_done");
-      return {
-        reply: "The AI returned an empty response, so your floorplan was left unchanged.",
-        building: current,
-        mode: "openai",
-      };
+      lastValidationError = "Empty AI response.";
+      if (attempt < 2) {
+        messages.push({
+          role: "user",
+          content:
+            "Your previous response was empty. Return ONLY a single valid JSON object matching the schema.",
+        });
+        continue;
+      }
+      break;
     }
 
-    const parsed = JSON.parse(extractJsonText(rawContent)) as AiResponsePayload;
+    let parsed: AiResponsePayload;
+    try {
+      parsed = JSON.parse(extractJsonText(rawContent)) as AiResponsePayload;
+    } catch {
+      lastValidationError = "Invalid JSON returned by AI.";
+      if (attempt < 2) {
+        messages.push(
+          { role: "assistant", content: rawContent },
+          {
+            role: "user",
+            content:
+              "Your previous response was not valid JSON. Return ONLY a single valid JSON object matching the schema.",
+          }
+        );
+        continue;
+      }
+      break;
+    }
     const action = (
       typeof parsed.action === "string" ? parsed.action : "update_floor"
     ) as AiAction;
@@ -712,11 +733,16 @@ export async function runFloorplanGeneration(
     };
   }
 
+  emit("structure");
+  emit("validate");
+  emit("compile");
+  const fallback = applyLocalEdit(params.message, current, activeFloorId);
   emit("all_done");
   return {
-    reply: `${lastValidationError} Existing floors kept intact.`,
-    building: current,
-    mode: "openai",
+    reply: fallback.reply,
+    action: current ? "update_floor" : "replace_building",
+    building: fallback.building,
+    mode: "local",
   };
 }
 

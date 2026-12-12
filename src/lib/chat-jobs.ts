@@ -1,5 +1,6 @@
 import OpenAI from "openai";
 import {
+  checkBuildingBuildability,
   checkFloorCollisions,
   sanitizeCollidingFixtures,
   snapStructureToWalls,
@@ -107,16 +108,20 @@ FloorLevel JSON fields:
 - fixtures: [{ id, kind: "bed"|"sofa"|"dining"|"desk"|"kitchen-counter"|"stove"|"sink"|"toilet"|"shower"|"stairs", x, y, width, height, label?, layout?: "straight"|"u-shaped", direction?: "up"|"down", underLabel? }]
 
 SPATIAL & STRUCTURAL COMMONSENSE RULES (ENFORCED SERVER-SIDE):
+0. CUSTOMER OVERRIDES: Always honor explicit customer specifications (e.g. stairs to roof deck, open-concept loft bedrooms, straight stairs, or upper-floor external doors); default rules below apply wherever the customer did not specify otherwise.
 1. STRUCTURAL GRID & COLUMNS (NEVER FLOAT COLUMNS INSET FROM WALLS):
    - Perimeter grid axes MUST lie directly on exterior wall centerlines: xAxes[0].pos = 0.10, xAxes[last].pos = width - 0.10, yAxes[0].pos = 0.10, yAxes[last].pos = height - 0.10.
    - Interior grid axes and columns MUST sit directly on interior partition wall centerlines where walls meet — NEVER floating inside rooms, showers, or inside any door, window, or passage opening.
    - Tie beams MUST connect columns directly along those wall/grid centerlines.
 2. STAIRS:
    - Always use layout: "u-shaped" (width >= 1.60m, height >= 2.60m) for 3.0m storeys unless a straight >= 3.50m run fits, and leave >= 0.85m clear bottom landing in front of the stair foot (never swing an entry or bedroom door into the stairs).
+   - For multi-storey buildings, place the U-shaped stair at the EXACT SAME (x, y) coordinates on EVERY floor (direction: "up" + underLabel: "STORAGE (UNDER)" on Ground Floor, direction: "down" on Top Floor — never "Stairs to roof" and never a separate room for under-stair storage).
 3. CIRCULATION & LABELS:
    - Every room on a floor MUST have a unique name (e.g., BEDROOM 1, BEDROOM 2, BEDROOM 3 — never duplicate room names).
+   - Every BEDROOM and BATHROOM / T&B / CR MUST be enclosed by walls on all 4 sides with a door (never leave a bathroom or bedroom open to dining or hallway).
    - Bedroom and bathroom/CR doors must open onto a central hallway, foyer, or living zone — NEVER directly into a dedicated kitchen.
    - Any HALLWAY / CORRIDOR must be a real central circulation spine serving at least 2 doors (connecting bedrooms/bathroom to the living/entry zone) — NEVER a fake dead-end box carved above a kitchen.
+   - Upper floors (elevation > 0) MUST NOT have an exterior door on an outer wall unless opening onto a BALCONY room.
 4. FURNITURE & FIXTURE CLEARANCE:
    - Place every fixture strictly inside its room's interior bounds ([room.x + 0.04, room.x + room.width - 0.04]).
    - Account for drawn chairs around dining tables (+0.40 m top & bottom) and desks (+0.45 m bottom).
@@ -228,7 +233,7 @@ export async function runFloorplanGeneration(
   ];
 
   let lastValidationError = "";
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     if (hooks?.signal?.aborted) {
       throw new Error("Generation cancelled.");
     }
@@ -237,7 +242,7 @@ export async function runFloorplanGeneration(
       "draft",
       attempt === 0
         ? "Generating architectural rooms, openings & structural grid"
-        : "Refining layout after validation/collision check (attempt 2/2)"
+        : `Refining layout after validation/collision check (attempt ${attempt + 1}/3)`
     );
 
     const completion = await client.chat.completions.create(
@@ -313,16 +318,21 @@ export async function runFloorplanGeneration(
         snapStructureToWalls(fl)
       );
       emit("validate");
-      const violations = snappedFloors.flatMap((fl) =>
-        checkFloorCollisions(fl).map((v) => `${fl.id}: ${v.reason}`)
-      );
-      if (violations.length > 0 && attempt === 0) {
+      const candidateForCheck: BuildingPlan = {
+        ...validNew.data,
+        floors: snappedFloors,
+      };
+      const violations = checkBuildingBuildability(
+        candidateForCheck,
+        params.message
+      ).map((v) => v.reason);
+      if (violations.length > 0 && attempt < 2) {
         lastValidationError = violations.join(" ");
         messages.push(
           { role: "assistant", content: rawContent },
           {
             role: "user",
-            content: `Fix these spatial collisions so no fixture intersects walls, columns, door swings, or other fixtures: ${lastValidationError}`,
+            content: `Fix these architectural, stair, circulation, or spatial violations so the building is buildable: ${lastValidationError}`,
           }
         );
         continue;
@@ -421,14 +431,22 @@ export async function runFloorplanGeneration(
       emit("structure");
       const snappedFloor = snapStructureToWalls(validNew.data);
       emit("validate");
-      const colViolations = checkFloorCollisions(snappedFloor);
-      if (colViolations.length > 0 && attempt === 0) {
+      const candidateBuilding: BuildingPlan = {
+        ...current,
+        title: nextTitle,
+        floors: [...current.floors, snappedFloor],
+      };
+      const colViolations = checkBuildingBuildability(
+        candidateBuilding,
+        params.message
+      );
+      if (colViolations.length > 0 && attempt < 2) {
         lastValidationError = colViolations.map((v) => v.reason).join(" ");
         messages.push(
           { role: "assistant", content: rawContent },
           {
             role: "user",
-            content: `Fix these spatial collisions on the new floor: ${lastValidationError}`,
+            content: `Fix these architectural, stair, circulation, or spatial violations on the added floor: ${lastValidationError}`,
           }
         );
         continue;
@@ -498,16 +516,21 @@ export async function runFloorplanGeneration(
         snapStructureToWalls(fl)
       );
       emit("validate");
-      const violations = snappedFloors.flatMap((fl) =>
-        checkFloorCollisions(fl).map((v) => `${fl.id}: ${v.reason}`)
-      );
-      if (violations.length > 0 && attempt === 0) {
+      const candidateReplacement: BuildingPlan = {
+        ...validReplacement.data,
+        floors: snappedFloors,
+      };
+      const violations = checkBuildingBuildability(
+        candidateReplacement,
+        params.message
+      ).map((v) => v.reason);
+      if (violations.length > 0 && attempt < 2) {
         lastValidationError = violations.join(" ");
         messages.push(
           { role: "assistant", content: rawContent },
           {
             role: "user",
-            content: `Fix these spatial collisions so no fixture intersects walls, columns, door swings, or other fixtures: ${lastValidationError}`,
+            content: `Fix these architectural, stair, circulation, or spatial violations so the building is buildable: ${lastValidationError}`,
           }
         );
         continue;
@@ -576,8 +599,8 @@ export async function runFloorplanGeneration(
     emit("structure");
     const snappedFloor = snapStructureToWalls(merged.data);
     emit("validate");
-    const colViolations = checkFloorCollisions(snappedFloor);
-    if (colViolations.length > 0 && attempt === 0) {
+    const colViolations = checkFloorCollisions(snappedFloor, params.message);
+    if (colViolations.length > 0 && attempt < 2) {
       lastValidationError = colViolations.map((v) => v.reason).join(" ");
       messages.push(
         { role: "assistant", content: rawContent },

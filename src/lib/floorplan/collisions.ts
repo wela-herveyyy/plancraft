@@ -1,6 +1,7 @@
 import { compileFloorplan } from "./geometry";
 import type {
   Beam,
+  BuildingPlan,
   Column,
   Fixture,
   FloorLevel,
@@ -291,7 +292,42 @@ function checkColumnAlignmentAndOpenings(
   return violations;
 }
 
-function checkRoomsAndCirculation(plan: Floorplan): SpatialViolation[] {
+export interface CustomerOverrides {
+  allowRoofStair: boolean;
+  allowOpenPrivateRooms: boolean;
+  allowUpperExteriorDoor: boolean;
+  allowKitchenDoor: boolean;
+  allowNonStackedStairs: boolean;
+}
+
+export function parseCustomerOverrides(instruction = ""): CustomerOverrides {
+  return {
+    allowRoofStair: /\b(roof|rooftop|penthouse|attic|roof deck|roof terrace)\b/i.test(
+      instruction
+    ),
+    allowOpenPrivateRooms:
+      /\b(open[- ]?(concept|plan|loft|bedroom|bath|suite|studio)|no partition|without wall|loft)\b/i.test(
+        instruction
+      ),
+    allowUpperExteriorDoor:
+      /\b(balcony|terrace|deck|veranda|exterior stair|fire escape|outside door|roof access|porch|bridge)\b/i.test(
+        instruction
+      ),
+    allowKitchenDoor:
+      /\b(door (?:to|into|from) kitchen|opens? (?:to|into) kitchen|bedroom.*kitchen|bath.*kitchen)\b/i.test(
+        instruction
+      ),
+    allowNonStackedStairs:
+      /\b(split[- ]?level|separate stair|offset stair|different stair|two stair)\b/i.test(
+        instruction
+      ),
+  };
+}
+
+function checkRoomsAndCirculation(
+  plan: Floorplan,
+  overrides: CustomerOverrides
+): SpatialViolation[] {
   const violations: SpatialViolation[] = [];
 
   // Duplicate room names on same floor
@@ -347,7 +383,7 @@ function checkRoomsAndCirculation(plan: Floorplan): SpatialViolation[] {
       hallDoorCount.set(rB.id, (hallDoorCount.get(rB.id) ?? 0) + 1);
     }
 
-    if (rA && rB) {
+    if (rA && rB && !overrides.allowKitchenDoor) {
       const aBed = /\bBED/i.test(rA.name);
       const bBed = /\bBED/i.test(rB.name);
       const aKit = isDedicatedKitchen(rA.name);
@@ -368,24 +404,111 @@ function checkRoomsAndCirculation(plan: Floorplan): SpatialViolation[] {
   }
 
   for (const r of plan.rooms) {
-    if (!isHallway(r.name)) continue;
-    const count = hallDoorCount.get(r.id) ?? 0;
-    if (count < 2) {
-      violations.push({
-        fixtureId: r.id,
-        reason: `Room "${r.name}" only serves ${count} door(s); a real hallway must connect at least 2 doors (e.g. bedrooms and bathroom) as a central circulation spine, not a dead-end alcove.`,
-      });
+    if (isHallway(r.name)) {
+      const count = hallDoorCount.get(r.id) ?? 0;
+      if (count < 2) {
+        violations.push({
+          fixtureId: r.id,
+          reason: `Room "${r.name}" only serves ${count} door(s); a real hallway must connect at least 2 doors (e.g. bedrooms and bathroom) as a central circulation spine, not a dead-end alcove.`,
+        });
+      }
+    }
+
+    if (
+      !overrides.allowOpenPrivateRooms &&
+      /\b(BED|BEDROOM|BATH|BATHROOM|T&B|CR|WC|TOILET|RESTROOM)\b/i.test(r.name)
+    ) {
+      const missingSides = findUnwalledRoomSides(r, plan.walls);
+      for (const side of missingSides) {
+        violations.push({
+          fixtureId: r.id,
+          reason: `Room "${r.name}" is missing an enclosing wall on its ${side} side; enclose bedrooms and bathrooms on all 4 sides with walls and a door.`,
+        });
+      }
     }
   }
 
   return violations;
 }
 
-export function checkFloorBuildability(plan: Floorplan): SpatialViolation[] {
+function mergeIntervalsLength(intervals: Array<[number, number]>): number {
+  if (intervals.length === 0) return 0;
+  const sorted = [...intervals].sort((a, b) => a[0] - b[0]);
+  let total = 0;
+  let [curStart, curEnd] = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    const [s, e] = sorted[i];
+    if (s <= curEnd) {
+      curEnd = Math.max(curEnd, e);
+    } else {
+      total += curEnd - curStart;
+      curStart = s;
+      curEnd = e;
+    }
+  }
+  return total + (curEnd - curStart);
+}
+
+function edgeWallCoverage(
+  edgeCoord: number,
+  spanStart: number,
+  spanEnd: number,
+  walls: Wall[],
+  orientation: "horizontal" | "vertical"
+): number {
+  const intervals: Array<[number, number]> = [];
+  for (const w of walls) {
+    if (orientation === "horizontal") {
+      if (Math.abs(w.y1 - w.y2) >= 0.05) continue;
+      if (Math.abs((w.y1 + w.y2) / 2 - edgeCoord) > 0.25) continue;
+      const a = Math.max(spanStart, Math.min(w.x1, w.x2) - 0.1);
+      const b = Math.min(spanEnd, Math.max(w.x1, w.x2) + 0.1);
+      if (b > a) intervals.push([a, b]);
+    } else {
+      if (Math.abs(w.x1 - w.x2) >= 0.05) continue;
+      if (Math.abs((w.x1 + w.x2) / 2 - edgeCoord) > 0.25) continue;
+      const a = Math.max(spanStart, Math.min(w.y1, w.y2) - 0.1);
+      const b = Math.min(spanEnd, Math.max(w.y1, w.y2) + 0.1);
+      if (b > a) intervals.push([a, b]);
+    }
+  }
+  return mergeIntervalsLength(intervals);
+}
+
+function findUnwalledRoomSides(room: Room, walls: Wall[]): string[] {
+  const missing: string[] = [];
+  const edges: Array<{
+    side: string;
+    coord: number;
+    start: number;
+    end: number;
+    orientation: "horizontal" | "vertical";
+  }> = [
+    { side: "south", coord: room.y, start: room.x, end: room.x + room.width, orientation: "horizontal" },
+    { side: "north", coord: room.y + room.height, start: room.x, end: room.x + room.width, orientation: "horizontal" },
+    { side: "west", coord: room.x, start: room.y, end: room.y + room.height, orientation: "vertical" },
+    { side: "east", coord: room.x + room.width, start: room.y, end: room.y + room.height, orientation: "vertical" },
+  ];
+  for (const e of edges) {
+    const len = e.end - e.start;
+    if (len <= 0) continue;
+    const cov = edgeWallCoverage(e.coord, e.start, e.end, walls, e.orientation);
+    if (cov < 0.5 * len) {
+      missing.push(e.side);
+    }
+  }
+  return missing;
+}
+
+export function checkFloorBuildability(
+  plan: Floorplan,
+  instruction = ""
+): SpatialViolation[] {
+  const overrides = parseCustomerOverrides(instruction);
   const { wallBoxes, doorBoxes, colBoxes } = buildObstacleBoxes(plan);
   const violations: SpatialViolation[] = [
     ...checkColumnAlignmentAndOpenings(plan, doorBoxes),
-    ...checkRoomsAndCirculation(plan),
+    ...checkRoomsAndCirculation(plan, overrides),
   ];
 
   const fixtures = plan.fixtures ?? [];
@@ -412,6 +535,109 @@ export function checkFloorBuildability(plan: Floorplan): SpatialViolation[] {
 
 export const checkFloorCollisions = checkFloorBuildability;
 
+export function checkBuildingBuildability(
+  building: BuildingPlan,
+  instruction = ""
+): SpatialViolation[] {
+  const overrides = parseCustomerOverrides(instruction);
+  const violations: SpatialViolation[] = [];
+
+  for (const fl of building.floors) {
+    for (const v of checkFloorBuildability(fl, instruction)) {
+      violations.push({ fixtureId: v.fixtureId, reason: `${fl.id}: ${v.reason}` });
+    }
+
+    if (fl.elevation > 0 && !overrides.allowUpperExteriorDoor) {
+      const wallById = new Map<string, Wall>();
+      for (const w of fl.walls) wallById.set(w.id, w);
+
+      for (const op of fl.openings) {
+        if (op.kind !== "door") continue;
+        const w = wallById.get(op.wallId);
+        if (!w || w.kind !== "exterior") continue;
+        const dx = w.x2 - w.x1;
+        const dy = w.y2 - w.y1;
+        const len = Math.hypot(dx, dy);
+        if (len < 1e-6) continue;
+        const ux = dx / len;
+        const uy = dy / len;
+        const nx = -uy;
+        const ny = ux;
+        const midT = op.offset + op.width / 2;
+        const mx = w.x1 + ux * midT;
+        const my = w.y1 + uy * midT;
+        const rA = roomAtPoint(fl.rooms, mx + nx * 0.35, my + ny * 0.35);
+        const rB = roomAtPoint(fl.rooms, mx - nx * 0.35, my - ny * 0.35);
+        const hasBalcony =
+          (rA && /\b(BALCONY|TERRACE|DECK|VERANDA)\b/i.test(rA.name)) ||
+          (rB && /\b(BALCONY|TERRACE|DECK|VERANDA)\b/i.test(rB.name));
+        if (!hasBalcony) {
+          violations.push({
+            fixtureId: op.id,
+            reason: `${fl.id}: Exterior door "${op.id}" on upper floor opens to thin air without a balcony.`,
+          });
+        }
+      }
+    }
+  }
+
+  if (building.floors.length > 1) {
+    for (let idx = 0; idx < building.floors.length; idx++) {
+      const fl = building.floors[idx];
+      const stairs = (fl.fixtures ?? []).filter((f) => f.kind === "stairs");
+      if (stairs.length === 0) {
+        violations.push({
+          fixtureId: fl.id,
+          reason: `${fl.id}: Multi-storey floor is missing a stairs fixture.`,
+        });
+        continue;
+      }
+      if (idx === 0 && stairs.every((s) => s.direction === "down")) {
+        violations.push({
+          fixtureId: stairs[0].id,
+          reason: `${fl.id}: Ground floor stair must go "up", not "down".`,
+        });
+      }
+      if (
+        idx === building.floors.length - 1 &&
+        !overrides.allowRoofStair &&
+        !stairs.some((s) => s.direction === "down")
+      ) {
+        violations.push({
+          fixtureId: stairs[0].id,
+          reason: `${fl.id}: Top floor stair must have direction "down" to connect back to the lower floor (not "up" to roof).`,
+        });
+      }
+    }
+
+    if (!overrides.allowNonStackedStairs) {
+      for (let i = 0; i < building.floors.length - 1; i++) {
+        const f1 = building.floors[i];
+        const f2 = building.floors[i + 1];
+        const s1List = (f1.fixtures ?? []).filter((f) => f.kind === "stairs");
+        const s2List = (f2.fixtures ?? []).filter((f) => f.kind === "stairs");
+        if (s1List.length === 0 || s2List.length === 0) continue;
+
+        const stacked = s1List.some((s1) =>
+          s2List.some(
+            (s2) =>
+              Math.abs(s1.x + s1.width / 2 - (s2.x + s2.width / 2)) <= 0.6 &&
+              Math.abs(s1.y + s1.height / 2 - (s2.y + s2.height / 2)) <= 0.6
+          )
+        );
+        if (!stacked) {
+          violations.push({
+            fixtureId: s2List[0].id,
+            reason: `${f2.id}: Staircase does not vertically stack with ${f1.id}; place stairs at the same (x, y) coordinates on every floor.`,
+          });
+        }
+      }
+    }
+  }
+
+  return violations;
+}
+
 export function sanitizeCollidingFixtures(floor: FloorLevel): {
   floor: FloorLevel;
   removed: SpatialViolation[];
@@ -424,6 +650,10 @@ export function sanitizeCollidingFixtures(floor: FloorLevel): {
   const removed: SpatialViolation[] = [];
 
   for (const f of fixtures) {
+    if (f.kind === "stairs") {
+      kept.push(f);
+      continue;
+    }
     const reason = findSingleFixtureViolation(
       f,
       floor,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import {
+  checkBuildingBuildability,
   checkFloorBuildability,
   checkFloorCollisions,
   sanitizeCollidingFixtures,
@@ -178,6 +179,7 @@ describe("local fallback editor", () => {
 describe("spatial commonsense & buildability checks", () => {
   it("confirms all built-in presets have zero wall, door, column, stair, or circulation violations", () => {
     for (const preset of BUILDING_PRESETS) {
+      expect(checkBuildingBuildability(preset.plan)).toEqual([]);
       for (const floor of preset.plan.floors) {
         expect(checkFloorBuildability(floor)).toEqual([]);
       }
@@ -454,5 +456,90 @@ describe("resilient dimensions & server background chat jobs", () => {
         process.env.OPENAI_API_KEY = prevKey;
       }
     }
+  });
+
+  it("flags missing multi-storey stairs, wrong upper stair direction, upper-floor doors without balcony, un-walled wet/bed rooms, and preserves stairs during sanitization", () => {
+    const fl1 = structuredClone(PRESET_2STOREY_BUILDING.floors[0]);
+    const fl2 = structuredClone(PRESET_2STOREY_BUILDING.floors[1]);
+
+    // Ground floor: lose stairs and open T&B west wall to dining
+    fl1.fixtures = (fl1.fixtures ?? []).filter((f) => f.kind !== "stairs");
+    fl1.walls = fl1.walls.filter((w) => w.id !== "w-tb-w");
+
+    // Second floor: move stair out of alignment + point UP, add exterior door without balcony, remove bedroom wall
+    fl2.fixtures = (fl2.fixtures ?? []).map((f) =>
+      f.kind === "stairs"
+        ? { ...f, x: 0.5, y: 5.5, direction: "up" as const, label: "UP" }
+        : f
+    );
+    fl2.openings.push({
+      id: "door-thin-air",
+      wallId: "w2-south",
+      kind: "door",
+      offset: 3.1,
+      width: 0.9,
+      swing: "in-left",
+    });
+    fl2.walls = fl2.walls.filter((w) => w.id !== "w2-br3-n");
+
+    const reasons = checkBuildingBuildability({
+      title: "Broken 2-Storey",
+      unit: "m",
+      floors: [fl1, fl2],
+    }).map((v) => v.reason);
+
+    expect(reasons.some((r) => /missing a stairs fixture/i.test(r))).toBe(true);
+    expect(reasons.some((r) => /direction "down"/i.test(r))).toBe(true);
+    expect(reasons.some((r) => /opens to thin air without a balcony/i.test(r))).toBe(true);
+    expect(reasons.some((r) => /"T&B 1 \(CR\)" is missing an enclosing wall/i.test(r))).toBe(true);
+    expect(reasons.some((r) => /"BEDROOM 3" is missing an enclosing wall/i.test(r))).toBe(true);
+
+    // sanitizeCollidingFixtures must never silently strip stair fixtures
+    const floorWithCollidingStair = structuredClone(PRESET_2STOREY_BUILDING.floors[0]);
+    floorWithCollidingStair.fixtures = [
+      ...(floorWithCollidingStair.fixtures ?? []).filter((f) => f.kind !== "stairs"),
+      { id: "kept-stair", kind: "stairs", layout: "straight", x: 0.2, y: 0.2, width: 1.0, height: 2.0 },
+    ];
+    const sanitized = sanitizeCollidingFixtures(floorWithCollidingStair);
+    expect(sanitized.floor.fixtures?.some((f) => f.id === "kept-stair")).toBe(true);
+  });
+
+  it("honors explicit customer overrides (open loft bedroom, roof stair, upper exterior fire escape door) while still catching unrequested defects", () => {
+    const fl1 = structuredClone(PRESET_2STOREY_BUILDING.floors[0]);
+    const fl2 = structuredClone(PRESET_2STOREY_BUILDING.floors[1]);
+
+    // Requested custom features on floor 2: roof-access stair pointing UP, exterior fire escape door, open loft bedroom
+    fl2.fixtures = (fl2.fixtures ?? []).map((f) =>
+      f.kind === "stairs" ? { ...f, direction: "up" as const, label: "UP" } : f
+    );
+    fl2.openings.push({
+      id: "door-fire-escape",
+      wallId: "w2-east",
+      kind: "door",
+      offset: 3.5,
+      width: 0.9,
+      swing: "in-left",
+    });
+    fl2.walls = fl2.walls.filter((w) => w.id !== "w2-br3-n");
+
+    const building = {
+      title: "Custom Loft Residence",
+      unit: "m" as const,
+      floors: [fl1, fl2],
+    };
+
+    const customInstruction =
+      "Design a 2-storey house with open-concept loft bedroom, stairs up to roof deck, and 2nd floor fire escape door";
+    expect(checkBuildingBuildability(building, customInstruction)).toEqual([]);
+
+    // Removing ground-floor stairs is NOT requested and must still be flagged
+    fl1.fixtures = (fl1.fixtures ?? []).filter((f) => f.kind !== "stairs");
+    const unrequestedReasons = checkBuildingBuildability(
+      building,
+      customInstruction
+    ).map((v) => v.reason);
+    expect(
+      unrequestedReasons.some((r) => /missing a stairs fixture/i.test(r))
+    ).toBe(true);
   });
 });

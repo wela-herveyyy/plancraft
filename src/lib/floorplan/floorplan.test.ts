@@ -3,6 +3,7 @@ import {
   checkFloorBuildability,
   checkFloorCollisions,
   sanitizeCollidingFixtures,
+  snapStructureToWalls,
 } from "./collisions";
 import { exportBuildingToDxf, exportToDxf } from "./dxf";
 import { compileBuildingPlan, compileFloorplan } from "./geometry";
@@ -198,5 +199,56 @@ describe("spatial commonsense & buildability checks", () => {
     const sanitized = sanitizeCollidingFixtures(floor);
     expect(sanitized.removed.length).toBe(3);
     expect(checkFloorCollisions(sanitized.floor)).toEqual([]);
+  });
+
+  it("snaps inset perimeter grid/columns/beams to wall centerlines, removes door-opening columns, and preserves clean presets", () => {
+    for (const preset of BUILDING_PRESETS) {
+      for (const fl of preset.plan.floors) {
+        const snapped = snapStructureToWalls(fl);
+        expect(snapped.columns?.length).toBe(fl.columns?.length);
+        expect(checkFloorBuildability(snapped)).toEqual([]);
+      }
+    }
+
+    const base = PRESET_2BR_BUILDING.floors[0];
+    const buggyFloor = {
+      ...base,
+      grid: {
+        xAxes: [
+          { label: "A", pos: 0.5 },
+          { label: "B", pos: 4.66 },
+          { label: "C", pos: 6.58 },
+          { label: "D", pos: 10.5 },
+        ],
+        yAxes: [
+          { label: "1", pos: 0.5 },
+          { label: "2", pos: 4.06 },
+          { label: "3", pos: 5.26 },
+          { label: "4", pos: 7.5 },
+        ],
+      },
+      columns: [
+        { id: "col-sw", x: 0.5, y: 0.5, width: 0.3, depth: 0.3 },
+        { id: "col-ne", x: 10.5, y: 7.5, width: 0.3, depth: 0.3 },
+        { id: "col-int", x: 4.66, y: 5.26, width: 0.3, depth: 0.3 },
+        { id: "col-in-entry-door", x: 5.6, y: 0.5, width: 0.3, depth: 0.3 },
+      ],
+      beams: [
+        { id: "beam-s", x1: 0.5, y1: 0.5, x2: 10.5, y2: 0.5, width: 0.2 },
+        { id: "beam-w", x1: 0.5, y1: 0.5, x2: 0.5, y2: 7.5, width: 0.2 },
+      ],
+    };
+
+    expect(checkFloorBuildability(buggyFloor).length).toBeGreaterThan(0);
+
+    const snapped = snapStructureToWalls(buggyFloor);
+    expect(snapped.grid?.xAxes.map((a) => a.pos)).toEqual([0.1, 4.66, 6.58, 10.9]);
+    expect(snapped.grid?.yAxes.map((a) => a.pos)).toEqual([0.1, 4.06, 5.26, 7.9]);
+    expect(snapped.columns?.map((c) => c.id)).toEqual(["col-sw", "col-ne", "col-int"]);
+    expect(snapped.columns?.find((c) => c.id === "col-sw")).toMatchObject({ x: 0.1, y: 0.1 });
+    expect(snapped.columns?.find((c) => c.id === "col-ne")).toMatchObject({ x: 10.9, y: 7.9 });
+    expect(snapped.beams?.[0]).toMatchObject({ x1: 0.1, y1: 0.1, x2: 10.9, y2: 0.1 });
+    expect(snapped.beams?.[1]).toMatchObject({ x1: 0.1, y1: 0.1, x2: 0.1, y2: 7.9 });
+    expect(checkFloorBuildability(snapped)).toEqual([]);
   });
 });

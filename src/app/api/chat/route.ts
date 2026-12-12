@@ -4,6 +4,7 @@ import { getServerSession } from "@/lib/auth";
 import {
   checkFloorCollisions,
   sanitizeCollidingFixtures,
+  snapStructureToWalls,
 } from "@/lib/floorplan/collisions";
 import { applyLocalEdit } from "@/lib/floorplan/local-editor";
 import {
@@ -241,7 +242,10 @@ export async function POST(req: Request) {
           continue;
         }
 
-        const violations = validNew.data.floors.flatMap((fl) =>
+        const snappedFloors = validNew.data.floors.map((fl) =>
+          snapStructureToWalls(fl)
+        );
+        const violations = snappedFloors.flatMap((fl) =>
           checkFloorCollisions(fl).map((v) => `${fl.id}: ${v.reason}`)
         );
         if (violations.length > 0 && attempt === 0) {
@@ -256,7 +260,7 @@ export async function POST(req: Request) {
           continue;
         }
 
-        const sanitizedFloors = validNew.data.floors.map((fl) =>
+        const sanitizedFloors = snappedFloors.map((fl) =>
           sanitizeCollidingFixtures(fl)
         );
         const removedCount = sanitizedFloors.reduce((s, r) => s + r.removed.length, 0);
@@ -342,7 +346,8 @@ export async function POST(req: Request) {
           continue;
         }
 
-        const colViolations = checkFloorCollisions(validNew.data);
+        const snappedFloor = snapStructureToWalls(validNew.data);
+        const colViolations = checkFloorCollisions(snappedFloor);
         if (colViolations.length > 0 && attempt === 0) {
           lastValidationError = colViolations.map((v) => v.reason).join(" ");
           messages.push(
@@ -355,7 +360,7 @@ export async function POST(req: Request) {
           continue;
         }
 
-        const sanitized = sanitizeCollidingFixtures(validNew.data);
+        const sanitized = sanitizeCollidingFixtures(snappedFloor);
         const updatedBuilding: BuildingPlan = {
           ...current,
           title: nextTitle,
@@ -409,7 +414,10 @@ export async function POST(req: Request) {
           );
           continue;
         }
-        const violations = validReplacement.data.floors.flatMap((fl) =>
+        const snappedFloors = validReplacement.data.floors.map((fl) =>
+          snapStructureToWalls(fl)
+        );
+        const violations = snappedFloors.flatMap((fl) =>
           checkFloorCollisions(fl).map((v) => `${fl.id}: ${v.reason}`)
         );
         if (violations.length > 0 && attempt === 0) {
@@ -423,7 +431,7 @@ export async function POST(req: Request) {
           );
           continue;
         }
-        const sanitizedFloors = validReplacement.data.floors.map((fl) =>
+        const sanitizedFloors = snappedFloors.map((fl) =>
           sanitizeCollidingFixtures(fl)
         );
         const removedCount = sanitizedFloors.reduce((s, r) => s + r.removed.length, 0);
@@ -478,7 +486,8 @@ export async function POST(req: Request) {
         continue;
       }
 
-      const colViolations = checkFloorCollisions(merged.data);
+      const snappedFloor = snapStructureToWalls(merged.data);
+      const colViolations = checkFloorCollisions(snappedFloor);
       if (colViolations.length > 0 && attempt === 0) {
         lastValidationError = colViolations.map((v) => v.reason).join(" ");
         messages.push(
@@ -491,7 +500,7 @@ export async function POST(req: Request) {
         continue;
       }
 
-      const sanitized = sanitizeCollidingFixtures(merged.data);
+      const sanitized = sanitizeCollidingFixtures(snappedFloor);
       const nextFloors = current.floors.map((f, idx) =>
         idx === targetIdx ? sanitized.floor : f
       );

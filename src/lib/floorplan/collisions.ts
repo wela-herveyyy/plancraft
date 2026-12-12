@@ -1,5 +1,14 @@
 import { compileFloorplan } from "./geometry";
-import type { Fixture, FloorLevel, Floorplan, Room, Wall } from "./schema";
+import type {
+  Beam,
+  Column,
+  Fixture,
+  FloorLevel,
+  Floorplan,
+  GridAxis,
+  Room,
+  Wall,
+} from "./schema";
 
 export interface SpatialViolation {
   fixtureId: string;
@@ -400,5 +409,125 @@ export function sanitizeCollidingFixtures(floor: FloorLevel): {
   return {
     floor: { ...floor, fixtures: kept },
     removed,
+  };
+}
+
+function dedupeSorted(values: number[], tol = 0.02): number[] {
+  const sorted = [...values].sort((a, b) => a - b);
+  const out: number[] = [];
+  for (const v of sorted) {
+    const r = Number(v.toFixed(3));
+    if (out.length === 0 || Math.abs(r - out[out.length - 1]) > tol) {
+      out.push(r);
+    }
+  }
+  return out;
+}
+
+function snapCoord(value: number, lines: number[], maxDist = 0.75): number {
+  let best = value;
+  let bestDist = maxDist;
+  for (const line of lines) {
+    const d = Math.abs(line - value);
+    if (d <= bestDist) {
+      bestDist = d;
+      best = line;
+    }
+  }
+  return best;
+}
+
+function snapAxisWithValidAnchors(
+  axes: GridAxis[],
+  lines: number[],
+  anchoredPositions: number[]
+): GridAxis[] {
+  const out: GridAxis[] = [];
+  for (const axis of axes) {
+    const pos = resolveCoord(axis.pos, lines, anchoredPositions);
+    if (!out.some((a) => Math.abs(a.pos - pos) <= 0.02)) {
+      out.push({ ...axis, pos });
+    }
+  }
+  return out;
+}
+
+function resolveCoord(
+  value: number,
+  lines: number[],
+  anchoredPositions: number[]
+): number {
+  if (lines.some((l) => Math.abs(l - value) <= 0.02)) return value;
+  if (anchoredPositions.some((p) => Math.abs(p - value) <= 0.05)) return value;
+  return snapCoord(value, lines);
+}
+
+/**
+ * Snap misaligned structural grid axes, columns, and beams onto actual wall
+ * centerlines while preserving already-valid columns and dropping columns that
+ * sit inside wall openings or block door swings.
+ */
+export function snapStructureToWalls(floor: FloorLevel): FloorLevel {
+  const xLines = dedupeSorted(
+    floor.walls
+      .filter((w) => Math.abs(w.x1 - w.x2) < 0.05)
+      .map((w) => (w.x1 + w.x2) / 2)
+  );
+  const yLines = dedupeSorted(
+    floor.walls
+      .filter((w) => Math.abs(w.y1 - w.y2) < 0.05)
+      .map((w) => (w.y1 + w.y2) / 2)
+  );
+
+  const { doorBoxes } = buildObstacleBoxes(floor);
+  const isColValid = (col: Column) =>
+    checkColumnAlignmentAndOpenings({ ...floor, columns: [col] }, doorBoxes)
+      .length === 0;
+
+  const validOriginals = (floor.columns ?? []).filter(isColValid);
+  const anchoredX = validOriginals.map((c) => c.x);
+  const anchoredY = validOriginals.map((c) => c.y);
+
+  const columns: Column[] = [];
+  for (const col of floor.columns ?? []) {
+    const sx = snapCoord(col.x, xLines);
+    const sy = snapCoord(col.y, yLines);
+    const candidates: Column[] = isColValid(col)
+      ? [col]
+      : [
+          { ...col, x: sx, y: sy },
+          { ...col, x: sx, y: col.y },
+          { ...col, x: col.x, y: sy },
+        ];
+    const resolved = candidates.find(isColValid);
+    if (!resolved) continue;
+    if (columns.some((c) => Math.hypot(c.x - resolved.x, c.y - resolved.y) < 0.15)) {
+      continue;
+    }
+    columns.push(resolved);
+  }
+
+  const grid = floor.grid
+    ? {
+        xAxes: snapAxisWithValidAnchors(floor.grid.xAxes, xLines, anchoredX),
+        yAxes: snapAxisWithValidAnchors(floor.grid.yAxes, yLines, anchoredY),
+      }
+    : undefined;
+
+  const beams: Beam[] = [];
+  for (const beam of floor.beams ?? []) {
+    const x1 = resolveCoord(beam.x1, xLines, anchoredX);
+    const y1 = resolveCoord(beam.y1, yLines, anchoredY);
+    const x2 = resolveCoord(beam.x2, xLines, anchoredX);
+    const y2 = resolveCoord(beam.y2, yLines, anchoredY);
+    if (Math.hypot(x2 - x1, y2 - y1) < 0.05) continue;
+    beams.push({ ...beam, x1, y1, x2, y2 });
+  }
+
+  return {
+    ...floor,
+    ...(grid ? { grid } : {}),
+    ...(floor.columns ? { columns } : {}),
+    ...(floor.beams ? { beams } : {}),
   };
 }

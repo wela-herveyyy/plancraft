@@ -119,6 +119,8 @@ export function FloorplanStudio({
   const projectsMenuRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const didHydrateRef = useRef(false);
+  const pendingAutoPromptRef = useRef("");
   const didAutoRunRef = useRef(false);
 
   const activeProject = useMemo(
@@ -194,6 +196,9 @@ export function FloorplanStudio({
 
   // Hydrate multi-project store from localStorage on mount
   useEffect(() => {
+    if (didHydrateRef.current) return;
+    didHydrateRef.current = true;
+
     const store = loadProjectStore();
     let initialList = store.projects;
     let initialActiveId = store.activeProjectId;
@@ -208,6 +213,8 @@ export function FloorplanStudio({
       );
       initialList = [fresh, ...initialList];
       initialActiveId = fresh.id;
+      pendingAutoPromptRef.current = pendingPrompt;
+      window.history.replaceState(null, "", "/studio");
     }
 
     const active =
@@ -404,13 +411,13 @@ export function FloorplanStudio({
   // Auto-build once if launched from Landing Page with ?prompt= or ?preset=
   useEffect(() => {
     if (!hydrated || didAutoRunRef.current) return;
-    const landingPreset = PRESET_PROMPTS.find((p) => p.id === initialPreset);
-    const pendingPrompt = initialPrompt?.trim() || landingPreset?.prompt || "";
+    const pendingPrompt = pendingAutoPromptRef.current;
     if (pendingPrompt && activeProject?.building === null && activeProject.messages.length === 0) {
+      pendingAutoPromptRef.current = "";
       didAutoRunRef.current = true;
       void sendMessage(pendingPrompt);
     }
-  }, [hydrated, initialPreset, initialPrompt, activeProject, sendMessage]);
+  }, [hydrated, activeProject, sendMessage]);
 
   const totalAreaSqm = building
     ? building.floors.reduce((sum, f) => sum + f.width * f.height, 0)
@@ -749,10 +756,18 @@ export function FloorplanStudio({
                 <button
                   type="button"
                   onClick={handleNewBlankProject}
-                  className="mb-2 flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#1d4ed8] px-3 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90"
+                  className="mb-1.5 flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#1d4ed8] px-3 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90"
                 >
                   <span>+ New Blank Project</span>
                 </button>
+                <Link
+                  href="/projects"
+                  onClick={() => setShowProjectsMenu(false)}
+                  className="mb-2 flex w-full items-center justify-between rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] px-3 py-1.5 text-xs font-semibold text-[var(--pc-on-surface)] transition-colors hover:border-[var(--pc-primary)]"
+                >
+                  <span>Open Projects Explorer</span>
+                  <span aria-hidden="true">→</span>
+                </Link>
 
                 <div className="max-h-60 space-y-1 overflow-y-auto">
                   {projects.map((proj) => {

@@ -171,16 +171,29 @@ export function loadProjectStore(): ProjectStore {
 
 export function saveProjectStore(store: ProjectStore): void {
   if (typeof window === "undefined") return;
+  const trimmed: ProjectStore = {
+    activeProjectId: store.activeProjectId,
+    projects: store.projects.map((p) => ({
+      ...p,
+      messages: p.messages.slice(-MAX_MESSAGES_PER_PROJECT),
+    })),
+  };
   try {
-    const trimmed: ProjectStore = {
-      activeProjectId: store.activeProjectId,
-      projects: store.projects.map((p) => ({
-        ...p,
-        messages: p.messages.slice(-MAX_MESSAGES_PER_PROJECT),
-      })),
-    };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
   } catch {
-    // Ignore localStorage quota errors
+    // Strip heavy DXF/snapshot payloads so active project and chat survive quota pressure
+    try {
+      const compact: ProjectStore = {
+        activeProjectId: trimmed.activeProjectId,
+        projects: trimmed.projects.map((p) => ({
+          ...p,
+          dxfCached: undefined,
+          messages: p.messages.map((m) => ({ ...m, snapshot: undefined })),
+        })),
+      };
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(compact));
+    } catch {
+      // Ignore unrecoverable localStorage quota errors
+    }
   }
 }

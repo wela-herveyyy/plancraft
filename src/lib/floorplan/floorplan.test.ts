@@ -19,6 +19,11 @@ import {
   validateBuildingPlan,
   validateFloorplan,
 } from "./schema";
+import {
+  createBlankProject,
+  loadProjectStore,
+  saveProjectStore,
+} from "../projects";
 
 describe("multi-floor BuildingPlan schema & preservation merge", () => {
   it("validates all building presets including the 2-storey house", () => {
@@ -318,5 +323,65 @@ describe("spatial commonsense & buildability checks", () => {
     const reasons = violations.map((v) => v.reason);
     expect(reasons.some((r) => /bathroom directly to a kitchen/i.test(r))).toBe(true);
     expect(reasons.some((r) => /only serves 1 door\(s\)/i.test(r))).toBe(true);
+  });
+});
+
+describe("project store persistence & quota fallback", () => {
+  it("restores the saved activeProjectId and survives localStorage quota errors", () => {
+    const g = globalThis as { window?: unknown };
+    const prevWindow = g.window;
+    const backing = new Map<string, string>();
+    let throwOnce = false;
+
+    g.window = {
+      localStorage: {
+        getItem(k: string) {
+          return backing.get(k) ?? null;
+        },
+        setItem(k: string, v: string) {
+          if (throwOnce) {
+            throwOnce = false;
+            throw new Error("QuotaExceededError");
+          }
+          backing.set(k, v);
+        },
+      },
+    };
+
+    try {
+      const p1 = {
+        ...createBlankProject("First Plan"),
+        building: PRESET_2BR_BUILDING,
+        dxfCached: "DUMMY-DXF",
+        messages: [
+          {
+            id: "m1",
+            role: "user" as const,
+            text: "Build 2BR",
+            snapshot: PRESET_2BR_BUILDING,
+          },
+        ],
+      };
+      const p2 = createBlankProject("Second Plan");
+
+      saveProjectStore({ activeProjectId: p2.id, projects: [p1, p2] });
+      const loaded1 = loadProjectStore();
+      expect(loaded1.activeProjectId).toBe(p2.id);
+      expect(loaded1.projects.map((p) => p.id)).toEqual([p1.id, p2.id]);
+
+      // Simulate QuotaExceededError on first write; fallback strips heavy payloads and still persists
+      throwOnce = true;
+      saveProjectStore({ activeProjectId: p1.id, projects: [p1, p2] });
+      const loaded2 = loadProjectStore();
+      expect(loaded2.activeProjectId).toBe(p1.id);
+      expect(loaded2.projects[0].messages[0].text).toBe("Build 2BR");
+      expect(loaded2.projects[0].messages[0].snapshot).toBeUndefined();
+    } finally {
+      if (prevWindow === undefined) {
+        delete g.window;
+      } else {
+        g.window = prevWindow;
+      }
+    }
   });
 });

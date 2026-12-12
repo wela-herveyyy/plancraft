@@ -8,7 +8,9 @@ import { applyLocalEdit } from "@/lib/floorplan/local-editor";
 import {
   generateParametricBuilding,
   parseSpecFromPrompt,
+  summarizeBuildingDesignPlan,
   type ArchitecturalSpec,
+  type BuildingDesignPlan,
 } from "@/lib/floorplan/parametric";
 import {
   floorplanToBuilding,
@@ -27,10 +29,13 @@ export interface JobStep {
   status: JobStepStatus;
 }
 
+export type ChatPhase = "plan" | "build";
+
 export interface ChatJobResult {
   reply: string;
   action?: string;
   building: BuildingPlan | null;
+  plan?: BuildingDesignPlan;
   mode: "openai" | "local";
 }
 
@@ -247,6 +252,9 @@ function applyBriefIntent(
 
   if (action === "add_floor" && current) {
     const nextFloorsCount = Math.max(current.floors.length + 1, brief?.spec?.floors ?? 2);
+    const currentIsOffice = current.floors.some((f) =>
+      f.rooms.some((r) => /\b(OFFICE|WORKSPACE|BOARDROOM|CONFERENCE)\b/i.test(r.name))
+    );
     const mergedSpec: ArchitecturalSpec = {
       ...fallbackSpec,
       ...(brief?.spec ?? {}),
@@ -254,7 +262,7 @@ function applyBriefIntent(
       width: current.floors[0].width,
       height: current.floors[0].height,
       floors: Math.min(3, nextFloorsCount),
-      style: "residential",
+      style: brief?.spec?.style ?? (currentIsOffice ? "office" : fallbackSpec.style),
     };
     const generated = generateParametricBuilding(mergedSpec);
     return {
@@ -287,6 +295,8 @@ export async function runFloorplanGeneration(
     images?: string[];
     building: BuildingPlan | null;
     activeFloorId: string;
+    phase?: ChatPhase;
+    approvedSpec?: Partial<ArchitecturalSpec>;
   },
   hooks?: {
     onStep?: (stage: string, steps: JobStep[]) => void;
@@ -301,14 +311,38 @@ export async function runFloorplanGeneration(
   const current = params.building;
   const activeFloorId = params.activeFloorId;
   const images = params.images ?? [];
+  const phase: ChatPhase = params.phase === "plan" ? "plan" : "build";
+
+  if (phase === "build" && params.approvedSpec) {
+    emit("analyze", "Loading approved architectural plan");
+    emit("draft", "Applying approved room & floor specifications");
+    const spec: ArchitecturalSpec = {
+      ...parseSpecFromPrompt(params.message, current),
+      ...params.approvedSpec,
+    };
+    emit("structure", "Generating walls, RC columns & tie beams");
+    const built = generateParametricBuilding(spec);
+    emit("validate", "Verifying circulation, stairs & clearances");
+    const finalized = finalizeBuilding(built, params.message);
+    emit("compile");
+    emit("all_done");
+    return {
+      reply: `Built ${finalized.title} (${finalized.floors[0].width}m × ${finalized.floors[0].height}m, ${finalized.floors.length} floor${finalized.floors.length > 1 ? "s" : ""}) from the approved architectural plan.`,
+      action: "replace_building",
+      building: finalized,
+      mode: "openai",
+    };
+  }
 
   emit(
     "analyze",
     images.length > 0
       ? `Inspecting ${images.length} attached reference image${images.length > 1 ? "s" : ""}`
-      : current
-        ? `Parsing edit for ${current.floors.length}-floor plan`
-        : "Parsing architectural requirements"
+      : phase === "plan"
+        ? "Evaluating rooms, circulation, openings & furniture requirements"
+        : current
+          ? `Parsing edit for ${current.floors.length}-floor plan`
+          : "Parsing architectural requirements"
   );
 
   const apiKey = process.env.OPENAI_API_KEY?.trim();
@@ -441,11 +475,32 @@ export async function runFloorplanGeneration(
     emit("draft", "Drafting parametric CAD geometry");
   }
 
-  emit("structure", "Generating walls, RC columns & tie beams");
+  emit("structure", "Evaluating walls, RC columns & tie beams");
   const built = applyBriefIntent(brief, params.message, current, activeFloorId);
 
   emit("validate", "Verifying circulation, stairs & clearances");
   const finalized = finalizeBuilding(built.building, params.message);
+
+  if (phase === "plan") {
+    const resolvedSpec: ArchitecturalSpec = {
+      ...parseSpecFromPrompt(params.message, current),
+      ...(brief?.spec ?? {}),
+      title: finalized.title,
+      width: finalized.floors[0].width,
+      height: finalized.floors[0].height,
+      floors: finalized.floors.length,
+    };
+    const plan = summarizeBuildingDesignPlan(resolvedSpec, finalized, built.reply);
+    emit("compile", "Preparing architectural review plan");
+    emit("all_done");
+    return {
+      reply: plan.summary,
+      action: "propose_plan",
+      building: current,
+      plan,
+      mode: usedOpenAi ? "openai" : "local",
+    };
+  }
 
   emit("compile");
   emit("all_done");
@@ -466,6 +521,8 @@ export function parseChatRequestBody(raw: unknown):
         images: string[];
         building: BuildingPlan | null;
         activeFloorId: string;
+        phase: ChatPhase;
+        approvedSpec?: Partial<ArchitecturalSpec>;
       };
     }
   | { ok: false; error: string } {
@@ -478,6 +535,8 @@ export function parseChatRequestBody(raw: unknown):
     building?: unknown;
     floorplan?: unknown;
     activeFloorId?: unknown;
+    phase?: unknown;
+    approvedSpec?: unknown;
   };
 
   const images = Array.isArray(body.images)
@@ -521,6 +580,12 @@ export function parseChatRequestBody(raw: unknown):
       ? body.activeFloorId
       : current?.floors[0]?.id ?? "floor-1";
 
+  const phase: ChatPhase = body.phase === "plan" ? "plan" : "build";
+  const approvedSpec =
+    body.approvedSpec && typeof body.approvedSpec === "object"
+      ? (body.approvedSpec as Partial<ArchitecturalSpec>)
+      : undefined;
+
   return {
     ok: true,
     data: {
@@ -528,6 +593,8 @@ export function parseChatRequestBody(raw: unknown):
       images,
       building: current,
       activeFloorId,
+      phase,
+      ...(approvedSpec ? { approvedSpec } : {}),
     },
   };
 }
@@ -558,6 +625,8 @@ export function startChatJobWithTask(params: {
   images?: string[];
   building: BuildingPlan | null;
   activeFloorId: string;
+  phase?: ChatPhase;
+  approvedSpec?: Partial<ArchitecturalSpec>;
 }): { job: ChatJob; done: Promise<void> } {
   const map = getJobMap();
   pruneExpiredJobs(map);
@@ -619,6 +688,8 @@ export function startChatJob(params: {
   images?: string[];
   building: BuildingPlan | null;
   activeFloorId: string;
+  phase?: ChatPhase;
+  approvedSpec?: Partial<ArchitecturalSpec>;
 }): ChatJob {
   return startChatJobWithTask(params).job;
 }

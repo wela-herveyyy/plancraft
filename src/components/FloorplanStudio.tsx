@@ -3,7 +3,16 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FiArrowUp, FiImage, FiPaperclip, FiSquare, FiX } from "react-icons/fi";
+import {
+  FiArrowUp,
+  FiCheck,
+  FiClipboard,
+  FiImage,
+  FiLayers,
+  FiPaperclip,
+  FiSquare,
+  FiX,
+} from "react-icons/fi";
 import {
   FloorplanCanvas,
   formatArea,
@@ -12,6 +21,10 @@ import {
   type WorkspaceMode,
 } from "@/components/FloorplanCanvas";
 import { compileBuildingPlan } from "@/lib/floorplan/geometry";
+import type {
+  ArchitecturalSpec,
+  BuildingDesignPlan,
+} from "@/lib/floorplan/parametric";
 import type { ChatJob } from "@/lib/chat-jobs";
 import type { BuildingPlan } from "@/lib/floorplan/schema";
 import {
@@ -153,6 +166,7 @@ export function FloorplanStudio({
   const [attachments, setAttachments] = useState<string[]>([]);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
+  const [planFirst, setPlanFirst] = useState(true);
   const [isSending, setIsSending] = useState(false);
   const [activeJob, setActiveJob] = useState<ChatJob | null>(null);
   const [stepsExpanded, setStepsExpanded] = useState(true);
@@ -431,6 +445,7 @@ export function FloorplanStudio({
                           (nextBuilding
                             ? "Built floorplan."
                             : "Unable to update floorplan."),
+                        ...(resData.plan ? { plan: resData.plan } : {}),
                         mode: resData.mode,
                         ...(nextBuilding ? { snapshot: nextBuilding } : {}),
                       },
@@ -554,13 +569,27 @@ export function FloorplanStudio({
   }, []);
 
   const sendMessage = useCallback(
-    async (text: string, images: string[] = []) => {
+    async (
+      text: string,
+      images: string[] = [],
+      opts?: { phase?: "plan" | "build"; approvedSpec?: Partial<ArchitecturalSpec> }
+    ) => {
       const trimmed =
         text.trim() ||
         (images.length > 0
           ? "Analyze the attached reference image(s) and draft a matching CAD floorplan."
           : "");
       if (!trimmed || isGenerating) return;
+
+      const phase: "plan" | "build" =
+        opts?.phase ??
+        (planFirst &&
+        (building === null ||
+          /\b(floors?|storeys?|stories|redesign|start over|replace|new office|new house|office with|house with)\b/i.test(
+            trimmed
+          ))
+          ? "plan"
+          : "build");
 
       const userMsg: StoredChatMessage = {
         id: `u-${Date.now()}`,
@@ -589,6 +618,8 @@ export function FloorplanStudio({
           body: JSON.stringify({
             message: trimmed,
             ...(images.length > 0 ? { images } : {}),
+            phase,
+            ...(opts?.approvedSpec ? { approvedSpec: opts.approvedSpec } : {}),
             building,
             activeFloorId,
           }),
@@ -1236,6 +1267,87 @@ export function FloorplanStudio({
                         </p>
                       )}
 
+                      {msg.plan && (
+                        <article className="animate-surface-enter space-y-3 rounded-lg border border-[#0ea5e9]/45 bg-[var(--pc-surface-low)] p-3">
+                          <header className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <FiClipboard className="h-3.5 w-3.5 shrink-0 text-[#0ea5e9]" aria-hidden="true" />
+                                <h3 className="font-display truncate text-sm font-semibold">
+                                  {msg.plan.title}
+                                </h3>
+                              </div>
+                              <p className="font-mono-tabular mt-0.5 text-[11px] text-[var(--pc-on-surface-variant)]">
+                                {msg.plan.spec.width.toFixed(1)}m × {msg.plan.spec.height.toFixed(1)}m · {msg.plan.floors.length} Floor{msg.plan.floors.length > 1 ? "s" : ""} · {msg.plan.totalAreaSqm} m²
+                              </p>
+                            </div>
+                            <span className="shrink-0 rounded-full bg-[#0ea5e9]/15 px-2 py-0.5 text-[11px] font-semibold text-[var(--pc-primary)]">
+                              Plan
+                            </span>
+                          </header>
+
+                          <p className="font-mono-tabular text-[11px] text-[var(--pc-on-surface-variant)]">
+                            {msg.plan.structuralNote}
+                          </p>
+
+                          <div className="space-y-2">
+                            {msg.plan.floors.map((fl) => (
+                              <div
+                                key={`${msg.id}-plan-f-${fl.floorNumber}`}
+                                className="rounded-md border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] p-2.5 text-xs"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-display flex items-center gap-1 font-semibold text-[var(--pc-on-surface)]">
+                                    <FiLayers className="h-3 w-3 text-[#0ea5e9]" aria-hidden="true" />
+                                    Floor {fl.floorNumber}
+                                  </span>
+                                  <span className="font-mono-tabular text-[10px] text-[var(--pc-on-surface-variant)]">
+                                    {fl.doorsCount} doors · {fl.windowsCount} windows
+                                  </span>
+                                </div>
+                                <p className="mt-1 text-[11px] font-medium text-[var(--pc-on-surface)]">
+                                  Rooms: {fl.rooms.join(", ")}
+                                </p>
+                                <p className="mt-0.5 text-[11px] text-[var(--pc-on-surface-variant)]">
+                                  Furniture & fixtures:{" "}
+                                  {[...fl.furniture, ...fl.plumbing].join(", ") || "none"}
+                                  {fl.stairNote ? ` · Stairs: ${fl.stairNote}` : ""}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+
+                          <footer className="flex flex-wrap items-center gap-2 border-t border-[var(--pc-outline-variant)] pt-2">
+                            <button
+                              type="button"
+                              disabled={isGenerating}
+                              onClick={() =>
+                                void sendMessage(
+                                  `Approve architectural plan and build ${msg.plan?.title ?? "CAD blueprint"}.`,
+                                  [],
+                                  { phase: "build", approvedSpec: msg.plan?.spec }
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded bg-[#1d4ed8] px-3 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                            >
+                              <FiCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Approve & Build CAD</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isGenerating}
+                              onClick={() => {
+                                setInput("Revise the plan: ");
+                                setTimeout(() => inputRef.current?.focus(), 20);
+                              }}
+                              className="rounded border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-2.5 py-1.5 text-xs font-semibold text-[var(--pc-on-surface)] hover:bg-[var(--pc-surface-high)] disabled:opacity-50"
+                            >
+                              Revise plan
+                            </button>
+                          </footer>
+                        </article>
+                      )}
+
                       {snap && (
                         <article className="animate-surface-enter space-y-2.5 rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] p-3">
                           <header className="flex items-start justify-between gap-2">
@@ -1284,7 +1396,9 @@ export function FloorplanStudio({
                               type="button"
                               disabled={isGenerating}
                               onClick={() =>
-                                void sendMessage("Add a 2nd floor with 3 bedrooms")
+                                void sendMessage("Add a 2nd floor with 3 bedrooms", [], {
+                                  phase: "build",
+                                })
                               }
                               className="rounded border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-2.5 py-1 text-xs font-semibold text-[var(--pc-on-surface)] hover:bg-[var(--pc-surface-high)] disabled:opacity-50 lg:border-0 lg:bg-[#1d4ed8] lg:text-white lg:hover:opacity-90"
                             >
@@ -1532,8 +1646,23 @@ export function FloorplanStudio({
                   >
                     <FiImage className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
-                  <span className="font-mono-tabular pl-1 text-[11px] font-medium text-[var(--pc-on-surface-variant)]">
-                    {unitSystem === "m" ? "Metric (m)" : "Imperial (ft)"} · Paste or attach
+                  <button
+                    type="button"
+                    disabled={isGenerating}
+                    onClick={() => setPlanFirst((v) => !v)}
+                    aria-pressed={planFirst}
+                    title="Plan rooms, doors, windows, and furniture before building CAD"
+                    className={`inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition-colors disabled:opacity-40 ${
+                      planFirst
+                        ? "border-[#0ea5e9] bg-[#0ea5e9]/15 text-[var(--pc-primary)]"
+                        : "border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] text-[var(--pc-on-surface-variant)] hover:text-[var(--pc-on-surface)]"
+                    }`}
+                  >
+                    <FiClipboard className="h-3 w-3" aria-hidden="true" />
+                    <span className="hidden sm:inline">Plan first</span>
+                  </button>
+                  <span className="font-mono-tabular hidden pl-1 text-[11px] font-medium text-[var(--pc-on-surface-variant)] sm:inline">
+                    {unitSystem === "m" ? "Metric (m)" : "Imperial (ft)"}
                   </span>
                 </div>
                 <button

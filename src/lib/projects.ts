@@ -1,4 +1,5 @@
 import { exportBuildingToDxf } from "@/lib/floorplan/dxf";
+import type { BuildingDesignPlan } from "@/lib/floorplan/parametric";
 import { validateBuildingPlan, type BuildingPlan } from "@/lib/floorplan/schema";
 
 export interface StoredChatMessage {
@@ -6,6 +7,7 @@ export interface StoredChatMessage {
   role: "assistant" | "user";
   text: string;
   images?: string[];
+  plan?: BuildingDesignPlan;
   mode?: "openai" | "local";
   snapshot?: BuildingPlan;
 }
@@ -197,6 +199,7 @@ export function saveProjectStore(store: ProjectStore): void {
             ...m,
             snapshot: undefined,
             images: undefined,
+            plan: undefined,
           })),
         })),
       };

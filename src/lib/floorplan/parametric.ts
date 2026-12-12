@@ -25,6 +25,28 @@ export interface ArchitecturalSpec {
   roomRenames?: Record<string, string>;
 }
 
+export interface FloorPlanSummary {
+  floorNumber: number;
+  levelName: string;
+  elevation: number;
+  rooms: string[];
+  doorsCount: number;
+  windowsCount: number;
+  furniture: string[];
+  plumbing: string[];
+  hasStairs: boolean;
+  stairNote?: string;
+}
+
+export interface BuildingDesignPlan {
+  title: string;
+  summary: string;
+  spec: ArchitecturalSpec;
+  totalAreaSqm: number;
+  structuralNote: string;
+  floors: FloorPlanSummary[];
+}
+
 const r2 = (n: number) => Number(n.toFixed(2));
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
 
@@ -76,7 +98,7 @@ export function parseSpecFromPrompt(
       height = 6;
     } else if (style === "office") {
       width = 12;
-      height = 8;
+      height = floors >= 2 ? 9 : 8;
     } else if (floors >= 2) {
       width = 9;
       height = 9;
@@ -561,10 +583,37 @@ function buildMultiStoreyResidential(w: number, h: number, spec: ArchitecturalSp
     const isTop = idx === numFloors - 1;
     const stairDir = isTop && spec.stairDirectionTop === "up" ? "up" : "down";
     const crWestX = r2(Math.max(stairX + stairW + 0.15, w - 2.1));
+    const upperRooms: Room[] =
+      idx === 1
+        ? [
+            { id: `${p}r-master`, name: "MASTER BEDROOM", x: 0.2, y: 0.2, width: r2(midX - 0.26), height: r2(masterN - 0.26) },
+            { id: `${p}r-br2`, name: "BEDROOM 2", x: 0.2, y: r2(masterN + 0.06), width: r2(midX - 0.26), height: r2(h - masterN - 0.26) },
+            { id: `${p}r-br3`, name: "BEDROOM 3", x: r2(midX + 0.06), y: 0.2, width: r2(w - midX - 0.26), height: r2(y1 - 0.26) },
+            { id: `${p}r-hall`, name: "FAMILY HALL", x: r2(midX + 0.06), y: r2(y1 + 0.06), width: r2(w - midX - 0.26), height: r2(cr2SouthY - y1 - 0.12) },
+            { id: `${p}r-cr2`, name: "COMMON CR", x: r2(crWestX + 0.06), y: r2(cr2SouthY + 0.06), width: r2(w - crWestX - 0.26), height: r2(h - cr2SouthY - 0.26) },
+          ]
+        : [
+            { id: `${p}r-master`, name: "GUEST BEDROOM", x: 0.2, y: 0.2, width: r2(midX - 0.26), height: r2(masterN - 0.26) },
+            { id: `${p}r-br2`, name: "STUDY / HOME OFFICE", x: 0.2, y: r2(masterN + 0.06), width: r2(midX - 0.26), height: r2(h - masterN - 0.26) },
+            { id: `${p}r-br3`, name: "FAMILY LOUNGE", x: r2(midX + 0.06), y: 0.2, width: r2(w - midX - 0.26), height: r2(y1 - 0.26) },
+            { id: `${p}r-hall`, name: "UPPER HALL", x: r2(midX + 0.06), y: r2(y1 + 0.06), width: r2(w - midX - 0.26), height: r2(cr2SouthY - y1 - 0.12) },
+            { id: `${p}r-cr2`, name: "COMMON CR 2", x: r2(crWestX + 0.06), y: r2(cr2SouthY + 0.06), width: r2(w - crWestX - 0.26), height: r2(h - cr2SouthY - 0.26) },
+          ];
+    const thirdFx: Fixture =
+      idx === 1
+        ? { id: `${p}fx-bed-3`, kind: "bed", x: r2(w - 2.0), y: 0.45, width: 1.55, height: 1.8 }
+        : { id: `${p}fx-lounge-sofa`, kind: "sofa", x: r2(w - 2.2), y: 0.5, width: 1.8, height: 0.85 };
+    const br2Fx: Fixture =
+      idx === 1
+        ? { id: `${p}fx-bed-2`, kind: "bed", x: 0.6, y: r2(h - 2.35), width: r2(Math.min(1.6, midX - 1.2)), height: 1.85 }
+        : { id: `${p}fx-study-desk`, kind: "desk", x: 0.65, y: r2(h - 1.65), width: 1.6, height: 0.75 };
 
     upperFloors.push({
       id: `floor-${idx + 1}`,
-      levelName: idx === 1 ? "SECOND FLOOR PLAN (3 BEDROOMS)" : `FLOOR ${idx + 1} PLAN`,
+      levelName:
+        idx === 1
+          ? "SECOND FLOOR PLAN (3 BEDROOMS)"
+          : "THIRD FLOOR PLAN (GUEST & STUDY)",
       elevation: idx * 3.0,
       title: idx === 1 ? "Second Floor" : `Floor ${idx + 1}`,
       unit: "m",
@@ -595,17 +644,11 @@ function buildMultiStoreyResidential(w: number, h: number, spec: ArchitecturalSp
         { id: `${p}door-br3`, wallId: `${p}w-br3-n`, kind: "door", offset: r2(w - midX - 1.9), width: 0.85, swing: "in-left" },
         { id: `${p}door-cr2`, wallId: `${p}w-cr2-s`, kind: "door", offset: 0.25, width: 0.75, swing: "in-left" },
       ],
-      rooms: [
-        { id: `${p}r-master`, name: "MASTER BEDROOM", x: 0.2, y: 0.2, width: r2(midX - 0.26), height: r2(masterN - 0.26) },
-        { id: `${p}r-br2`, name: "BEDROOM 2", x: 0.2, y: r2(masterN + 0.06), width: r2(midX - 0.26), height: r2(h - masterN - 0.26) },
-        { id: `${p}r-br3`, name: "BEDROOM 3", x: r2(midX + 0.06), y: 0.2, width: r2(w - midX - 0.26), height: r2(y1 - 0.26) },
-        { id: `${p}r-hall`, name: "FAMILY HALL", x: r2(midX + 0.06), y: r2(y1 + 0.06), width: r2(w - midX - 0.26), height: r2(cr2SouthY - y1 - 0.12) },
-        { id: `${p}r-cr2`, name: "COMMON CR", x: r2(crWestX + 0.06), y: r2(cr2SouthY + 0.06), width: r2(w - crWestX - 0.26), height: r2(h - cr2SouthY - 0.26) },
-      ],
+      rooms: upperRooms,
       fixtures: [
         { id: `${p}fx-bed-m`, kind: "bed", x: 0.6, y: 0.55, width: r2(Math.min(1.8, midX - 1.2)), height: 1.95 },
-        { id: `${p}fx-bed-2`, kind: "bed", x: 0.6, y: r2(h - 2.35), width: r2(Math.min(1.6, midX - 1.2)), height: 1.85 },
-        { id: `${p}fx-bed-3`, kind: "bed", x: r2(w - 2.0), y: 0.45, width: 1.55, height: 1.8 },
+        br2Fx,
+        thirdFx,
         {
           id: `${p}fx-stairs`,
           kind: "stairs",
@@ -624,6 +667,147 @@ function buildMultiStoreyResidential(w: number, h: number, spec: ArchitecturalSp
   }
 
   return [groundFloor, ...upperFloors];
+}
+
+function buildMultiStoreyOffice(w: number, h: number, spec: ArchitecturalSpec): FloorLevel[] {
+  const baseFloors = buildMultiStoreyResidential(w, h, spec);
+  const f0 = baseFloors[0];
+  const f0Mid = f0.grid?.xAxes[1].pos ?? r2(w * 0.5);
+  const f0Y1 = f0.grid?.yAxes[1].pos ?? r2(h * 0.33);
+  const f0Y2 = f0.grid?.yAxes[2].pos ?? r2(h * 0.67);
+
+  const groundOffice: FloorLevel = {
+    ...f0,
+    levelName: "GROUND FLOOR PLAN (LOBBY & OPEN WORKSPACE)",
+    title: "Ground Floor Office",
+    rooms: [
+      { id: "r-open", name: "OPEN WORKSPACE", x: 0.2, y: 0.2, width: r2(f0Mid - 0.26), height: r2(f0Y2 - 0.4) },
+      { id: "r-pantry", name: "LOUNGE / PANTRY", x: 0.2, y: r2(f0Y2 - 0.2), width: r2(f0Mid - 0.26), height: r2(h - f0Y2) },
+      { id: "r-lobby", name: "LOBBY / RECEPTION", x: r2(f0Mid + 0.06), y: 0.2, width: r2(w - f0Mid - 0.26), height: r2(f0Y1 - 0.26) },
+      f0.rooms[3] ? { ...f0.rooms[3], name: "RESTROOM 1" } : f0.rooms[3],
+      { id: "r-meet-gf", name: "COLLABORATION HUB", x: r2(f0Mid + 0.06), y: r2(f0Y2 + 0.06), width: r2(w - f0Mid - 0.26), height: r2(h - f0Y2 - 0.26) },
+    ].filter(Boolean) as Room[],
+    fixtures: [
+      { id: "fx-desk-gf1", kind: "desk", x: 0.6, y: 1.75, width: r2(Math.min(1.8, f0Mid - 1.2)), height: 0.75 },
+      { id: "fx-sofa-gf", kind: "sofa", x: 0.6, y: r2(f0Y2 + 0.8), width: r2(Math.min(2.0, f0Mid - 1.2)), height: 0.85 },
+      ...(f0.fixtures ?? []).filter((fx) => fx.kind === "stairs" || fx.id.startsWith("fx-tb-")),
+      { id: "fx-pantry-c", kind: "kitchen-counter", x: r2(w - 2.55), y: r2(h - 0.85), width: 2.25, height: 0.6 },
+      { id: "fx-pantry-s", kind: "sink", x: r2(w - 2.2), y: r2(h - 0.78), width: 0.65, height: 0.45 },
+      { id: "fx-hub-table", kind: "dining", x: r2(f0Mid + 0.9), y: r2(f0Y2 + 0.7), width: r2(Math.min(1.8, w - f0Mid - 3.6)), height: 0.9 },
+    ],
+  };
+
+  const upperOffices = baseFloors.slice(1).map((fl, idx) => {
+    const isTop = idx === baseFloors.length - 2;
+    const stairDir = isTop && spec.stairDirectionTop === "up" ? "up" : "down";
+    const levelNames = [
+      "SECOND FLOOR PLAN (OFFICES & CONFERENCE)",
+      "THIRD FLOOR PLAN (EXECUTIVE SUITE & BOARDROOM)",
+    ];
+    const roomNameMaps = [
+      ["PRIVATE OFFICE 1", "CONFERENCE ROOM", "PRIVATE OFFICE 2", "OFFICE HALL", "RESTROOM 2"],
+      ["EXECUTIVE SUITE", "BOARDROOM", "BREAKOUT LOUNGE", "EXECUTIVE HALL", "RESTROOM 3"],
+    ];
+    const names = roomNameMaps[Math.min(idx, roomNameMaps.length - 1)];
+    const crRoom = fl.rooms[4];
+    const stairFx = fl.fixtures?.find((f) => f.kind === "stairs");
+
+    const confW = r2(Math.min(2.0, (fl.rooms[1]?.width ?? 3.5) - 1.2));
+    const confX = r2(0.55);
+    const confY = r2((fl.rooms[1]?.y ?? 5.0) + 0.75);
+
+    const upperFixtures: Fixture[] = [
+      { id: `${fl.id}-desk-1`, kind: "desk", x: 0.65, y: 1.2, width: 1.7, height: 0.75 },
+      { id: `${fl.id}-conf-tbl`, kind: "dining", x: confX, y: confY, width: confW, height: 0.95 },
+      idx === 0
+        ? { id: `${fl.id}-desk-2`, kind: "desk", x: r2(w - 2.2), y: 1.0, width: 1.6, height: 0.75 }
+        : { id: `${fl.id}-sofa-brk`, kind: "sofa", x: r2(w - 2.3), y: 0.55, width: 1.8, height: 0.85 },
+      ...(stairFx
+        ? [{ ...stairFx, direction: stairDir as "up" | "down", label: stairDir === "up" ? "UP" : "DN" }]
+        : []),
+      { id: `${fl.id}-wc-toilet`, kind: "toilet", x: r2(w - 0.8), y: r2(h - 1.05), width: 0.48, height: 0.65 },
+      { id: `${fl.id}-wc-sink`, kind: "sink", x: r2((crRoom?.x ?? w - 1.9) + 0.25), y: r2(h - 0.8), width: 0.55, height: 0.45 },
+    ];
+
+    return {
+      ...fl,
+      levelName: levelNames[Math.min(idx, levelNames.length - 1)],
+      title: `Floor ${idx + 2}`,
+      rooms: fl.rooms.map((r, rIdx) => ({ ...r, name: names[rIdx] ?? r.name })),
+      fixtures: upperFixtures,
+    };
+  });
+
+  return [groundOffice, ...upperOffices];
+}
+
+export function summarizeBuildingDesignPlan(
+  spec: ArchitecturalSpec,
+  building: BuildingPlan,
+  summaryText?: string
+): BuildingDesignPlan {
+  const totalAreaSqm = r2(
+    building.floors.reduce((sum, fl) => sum + fl.width * fl.height, 0)
+  );
+  const f0 = building.floors[0];
+  const colsCount = f0?.columns?.length ?? 0;
+  const beamsCount = f0?.beams?.length ?? 0;
+
+  const floors: FloorPlanSummary[] = building.floors.map((fl, idx) => {
+    const doorsCount = fl.openings.filter((o) => o.kind === "door").length;
+    const windowsCount = fl.openings.filter((o) => o.kind === "window").length;
+    const fixtures = fl.fixtures ?? [];
+    const stairs = fixtures.filter((f) => f.kind === "stairs");
+    const furniture = Array.from(
+      new Set(
+        fixtures
+          .filter((f) => !["stairs", "toilet", "sink", "shower"].includes(f.kind))
+          .map((f) => f.kind)
+      )
+    );
+    const plumbing = Array.from(
+      new Set(
+        fixtures
+          .filter((f) => ["toilet", "sink", "shower"].includes(f.kind))
+          .map((f) => f.kind)
+      )
+    );
+    const stairDir = stairs[0]?.direction === "down" ? "DN" : "UP";
+    const stairNote =
+      stairs.length > 0
+        ? `U-shaped ${stairDir}${stairs[0]?.underLabel ? ` + ${stairs[0].underLabel}` : ""}`
+        : undefined;
+
+    return {
+      floorNumber: idx + 1,
+      levelName: fl.levelName,
+      elevation: fl.elevation,
+      rooms: fl.rooms.map((r) => r.name),
+      doorsCount,
+      windowsCount,
+      furniture,
+      plumbing,
+      hasStairs: stairs.length > 0,
+      ...(stairNote ? { stairNote } : {}),
+    };
+  });
+
+  return {
+    title: building.title,
+    summary:
+      summaryText?.trim() ||
+      `Planned a ${building.floors.length}-storey ${spec.style} building (${f0.width}m × ${f0.height}m, ${totalAreaSqm} m²) ready for review before drafting CAD geometry.`,
+    spec: {
+      ...spec,
+      title: building.title,
+      width: f0.width,
+      height: f0.height,
+      floors: building.floors.length,
+    },
+    totalAreaSqm,
+    structuralNote: `${colsCount} wall-aligned RC columns · ${beamsCount} tie beams per floor${spec.includeSlabs ? " · structural floor slabs" : ""}`,
+    floors,
+  };
 }
 
 export function generateParametricBuilding(
@@ -655,8 +839,14 @@ export function generateParametricBuilding(
   let floors: FloorLevel[];
   let defaultTitle: string;
   if (spec.style === "office") {
-    floors = [buildOfficeFloor(spec.width, spec.height, spec)];
-    defaultTitle = "Studio Office Plan";
+    floors =
+      spec.floors >= 2
+        ? buildMultiStoreyOffice(spec.width, spec.height, spec)
+        : [buildOfficeFloor(spec.width, spec.height, spec)];
+    defaultTitle =
+      spec.floors >= 2
+        ? `${spec.floors}-Storey Office Building`
+        : "Studio Office Plan";
   } else if (spec.style === "studio" || spec.bedrooms === 0) {
     floors = [buildStudioFloor(spec.width, spec.height, spec)];
     defaultTitle = "Compact Studio Plan";

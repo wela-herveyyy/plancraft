@@ -29,6 +29,7 @@ import {
   describeDraftStreamProgress,
   getChatJob,
   parseChatRequestBody,
+  runFloorplanGeneration,
   startChatJob,
 } from "../chat-jobs";
 import {
@@ -669,5 +670,63 @@ describe("CADcraft-grade parametric floorplan generator", () => {
 
     const empty = parseChatRequestBody({ message: "   ", images: ["bad"] });
     expect(empty.ok).toBe(false);
+  });
+
+  it("supports 3-storey Office and Residential plans and Plan-First -> Approve & Build workflow", async () => {
+    const office3F = generateParametricBuilding({
+      width: 12,
+      height: 9,
+      floors: 3,
+      style: "office",
+      bedrooms: 0,
+    });
+    expect(office3F.floors.length).toBe(3);
+    expect(validateBuildingPlan(office3F).ok).toBe(true);
+    expect(checkBuildingBuildability(office3F)).toEqual([]);
+
+    const house3F = generateParametricBuilding({
+      width: 9,
+      height: 9,
+      floors: 3,
+      style: "residential",
+      bedrooms: 3,
+    });
+    expect(house3F.floors.length).toBe(3);
+    expect(validateBuildingPlan(house3F).ok).toBe(true);
+    expect(checkBuildingBuildability(house3F)).toEqual([]);
+
+    const prevKey = process.env.OPENAI_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    try {
+      const planRes = await runFloorplanGeneration({
+        message: "Build a 3-floor office 12m x 9m",
+        building: null,
+        activeFloorId: "floor-1",
+        phase: "plan",
+      });
+      expect(planRes.action).toBe("propose_plan");
+      expect(planRes.building).toBeNull();
+      expect(planRes.plan?.floors.length).toBe(3);
+      expect(planRes.plan?.floors[0].rooms).toContain("OPEN WORKSPACE");
+      expect(planRes.plan?.floors[2].rooms).toContain("BOARDROOM");
+      expect(planRes.plan?.floors[0].hasStairs).toBe(true);
+
+      const buildRes = await runFloorplanGeneration({
+        message: "Approve plan",
+        building: null,
+        activeFloorId: "floor-1",
+        phase: "build",
+        approvedSpec: planRes.plan?.spec,
+      });
+      expect(buildRes.action).toBe("replace_building");
+      expect(buildRes.building?.floors.length).toBe(3);
+      if (buildRes.building) {
+        expect(checkBuildingBuildability(buildRes.building)).toEqual([]);
+      }
+    } finally {
+      if (prevKey !== undefined) {
+        process.env.OPENAI_API_KEY = prevKey;
+      }
+    }
   });
 });

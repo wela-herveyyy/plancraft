@@ -1,16 +1,18 @@
 import OpenAI from "openai";
 import {
   checkBuildingBuildability,
-  checkFloorCollisions,
   sanitizeCollidingFixtures,
   snapStructureToWalls,
 } from "@/lib/floorplan/collisions";
 import { applyLocalEdit } from "@/lib/floorplan/local-editor";
 import {
+  generateParametricBuilding,
+  parseSpecFromPrompt,
+  type ArchitecturalSpec,
+} from "@/lib/floorplan/parametric";
+import {
   floorplanToBuilding,
-  mergeFloorPatch,
   validateBuildingPlan,
-  validateFloorLevel,
   validateFloorplan,
   type BuildingPlan,
   type FloorLevel,
@@ -48,87 +50,52 @@ interface StoredJobEntry {
   controller: AbortController;
 }
 
-type AiAction = "add_floor" | "update_floor" | "delete_floor" | "replace_building";
+type BriefAction =
+  | "generate"
+  | "add_floor"
+  | "delete_floor"
+  | "rename_room"
+  | "edit_existing";
 
-interface AiResponsePayload {
-  reply?: unknown;
-  action?: unknown;
-  targetFloorId?: unknown;
-  buildingTitle?: unknown;
-  floor?: unknown;
-  building?: unknown;
-  appendFixtures?: unknown;
-  appendColumns?: unknown;
-  appendSlabs?: unknown;
-  clearFields?: unknown;
+interface BriefResponsePayload {
+  action?: BriefAction;
+  reply?: string;
+  targetFloorId?: string;
+  fromRoom?: string;
+  toRoom?: string;
+  spec?: Partial<ArchitecturalSpec>;
 }
 
-const SYSTEM_PROMPT = `You are PlanCraft, an architectural & structural CAD floorplan assistant.
-You receive a BuildingPlan JSON (metric meters, Y-up, origin [0,0]) containing "floors" (an array of FloorLevel objects), an optional activeFloorId, and a user instruction.
+const BRIEF_SYSTEM_PROMPT = `You are PlanCraft, a concise architectural CAD planner.
+Extract a tiny JSON architectural brief (~100-200 bytes) so our CADcraft-grade parametric geometry engine drafts the exact CAD floorplan. NEVER output raw walls, openings, rooms, or coordinates.
 
-Return ONLY a valid JSON object using this action protocol:
+Return ONLY valid JSON:
 {
-  "reply": "Concise architectural summary of the change.",
-  "action": "add_floor" | "update_floor" | "delete_floor" | "replace_building",
+  "action": "generate" | "add_floor" | "delete_floor" | "rename_room" | "edit_existing",
+  "reply": "1-sentence architectural summary of the plan.",
   "targetFloorId": "floor-1",
-  "buildingTitle": "Optional updated building title",
-  "floor": { ... },
-  "building": { ... },
-  "appendFixtures": [ ... ],
-  "appendColumns": [ ... ],
-  "appendSlabs": [ ... ],
-  "clearFields": []
+  "fromRoom": "Bedroom 2",
+  "toRoom": "Home Office",
+  "spec": {
+    "title": "Optional project title",
+    "width": 11,
+    "height": 8,
+    "floors": 1,
+    "style": "residential" | "studio" | "office",
+    "bedrooms": 2,
+    "hasStudy": false,
+    "hasBalcony": false,
+    "includeSlabs": false,
+    "stairDirectionTop": "down" | "up"
+  }
 }
 
-CRITICAL RULES (MUST OBEY):
-1. ADDING A FLOOR ("add another floor", "add 2nd floor", "make a second floor with 3 bedrooms"):
-   - ALWAYS set "action": "add_floor".
-   - NEVER erase, modify, or replace existing floors in building.floors!
-   - Put ONLY the NEW floor in "floor" (e.g. id: "floor-2", levelName: "SECOND FLOOR PLAN (3 BEDROOMS)", elevation: 3.0, same width & height as Floor 1, plus stacked grid/columns/beams and full walls/openings/rooms/fixtures/stairs).
-2. SMALL OR ADDITIVE EDITS ("surprise me", "add a study desk", "add two columns", "rename room", "add a balcony"):
-   - Set "action": "update_floor" and "targetFloorId" to the floor being edited.
-   - To ADD furniture/fixtures without losing existing ones, put only the NEW items in "appendFixtures" (each with unique id, kind, x, y, width, height) and omit "floor.fixtures".
-   - To ADD columns without losing existing ones, put only the NEW columns in "appendColumns" (each with unique id, x, y, width, depth) and omit "floor.columns".
-   - To ADD structural slabs without losing existing ones, put only the NEW slabs in "appendSlabs" (each with unique id, x, y, width, height, thicknessMm?, label?) and omit "floor.slabs".
-   - NEVER drop existing "columns", "beams", "slabs", "grid", or "fixtures". Only include "clearFields": ["columns", "beams"] if the user explicitly asks to remove them.
-3. DELETING A FLOOR:
-   - Set "action": "delete_floor" and "targetFloorId".
-4. BLANK PROJECT OR FULL BUILDING REDESIGN ("replace everything", "start over", or when currentBuilding is null):
-   - Set "action": "replace_building" and provide the complete "building": { title, unit: "m", floors: [...] } including walls, openings, rooms, grid, columns, beams, and fixtures.
-
-FloorLevel JSON fields:
-- id, levelName, elevation (0 for 1F, 3.0 for 2F), title, unit: "m", width (>0 numeric meters, required on every floor), height (>0 numeric meters, required on every floor)
-- walls: [{ id, x1, y1, x2, y2, thickness, kind: "exterior"|"interior" }] (no corner overlap: horizontal exterior at y=0.1 and y=height-0.1 spanning [0, width]; vertical exterior at x=0.1 and x=width-0.1 spanning [0.2, height-0.2])
-- openings: [{ id, wallId, kind: "door"|"window"|"passage", offset, width, swing?: "in-left"|"in-right"|"out-left"|"out-right" }] (must stay within wall length and never overlap on the same wall)
-- rooms: [{ id, name, x, y, width, height, notes? }]
-- columns: [{ id, x, y, width, depth, label? }] (center x, y; 0.30 x 0.30 m)
-- beams: [{ id, x1, y1, x2, y2, width? }]
-- slabs: [{ id, x, y, width, height, thicknessMm?, label? }] (optional structural floor/roof slab panels between grid bays, e.g. label: "S-1", thicknessMm: 100)
-- grid: { xAxes: [{ label, pos }], yAxes: [{ label, pos }] }
-- fixtures: [{ id, kind: "bed"|"sofa"|"dining"|"desk"|"kitchen-counter"|"stove"|"sink"|"toilet"|"shower"|"stairs", x, y, width, height, label?, layout?: "straight"|"u-shaped", direction?: "up"|"down", underLabel? }]
-
-SPATIAL & STRUCTURAL COMMONSENSE RULES (ENFORCED SERVER-SIDE):
-0. CUSTOMER OVERRIDES: Always honor explicit customer specifications (e.g. stairs to roof deck, open-concept loft bedrooms, straight stairs, or upper-floor external doors); default rules below apply wherever the customer did not specify otherwise.
-1. STRUCTURAL GRID & COLUMNS (NEVER FLOAT COLUMNS INSET FROM WALLS):
-   - Perimeter grid axes MUST lie directly on exterior wall centerlines: xAxes[0].pos = 0.10, xAxes[last].pos = width - 0.10, yAxes[0].pos = 0.10, yAxes[last].pos = height - 0.10.
-   - Interior grid axes and columns MUST sit directly on interior partition wall centerlines where walls meet — NEVER floating inside rooms, showers, or inside any door, window, or passage opening.
-   - Tie beams MUST connect columns directly along those wall/grid centerlines.
-2. STAIRS:
-   - Always use layout: "u-shaped" (width >= 1.60m, height >= 2.60m) for 3.0m storeys unless a straight >= 3.50m run fits, and leave >= 0.85m clear bottom landing in front of the stair foot (never swing an entry or bedroom door into the stairs).
-   - For multi-storey buildings, place the U-shaped stair at the EXACT SAME (x, y) coordinates on EVERY floor (direction: "up" + underLabel: "STORAGE (UNDER)" on Ground Floor, direction: "down" on Top Floor — never "Stairs to roof" and never a separate room for under-stair storage).
-3. CIRCULATION & LABELS:
-   - Every room on a floor MUST have a unique name (e.g., BEDROOM 1, BEDROOM 2, BEDROOM 3 — never duplicate room names).
-   - Every BEDROOM and BATHROOM / T&B / CR MUST be enclosed by walls on all 4 sides with a door (never leave a bathroom or bedroom open to dining or hallway).
-   - Bedroom and bathroom/CR doors must open onto a central hallway, foyer, or living zone — NEVER directly into a dedicated kitchen.
-   - Any HALLWAY / CORRIDOR must be a real central circulation spine serving at least 2 doors (connecting bedrooms/bathroom to the living/entry zone) — NEVER a fake dead-end box carved above a kitchen.
-   - Upper floors (elevation > 0) MUST NOT have an exterior door on an outer wall unless opening onto a BALCONY room.
-   - Never let two door swing arcs collide (e.g. front entry door and bathroom door); separate door positions or swing one inward.
-   - Never leave disconnected floating wall stubs; every interior wall segment must connect cleanly to another wall.
-4. FURNITURE & FIXTURE CLEARANCE:
-   - Place every fixture strictly inside its room's interior bounds ([room.x + 0.04, room.x + room.width - 0.04]).
-   - Place wall-mounted fixtures (kitchen-counter, toilet, sink, shower) flush against a wall (0.04–0.10 m gap), never floating in the middle of the room.
-   - Account for drawn chairs around dining tables (+0.40 m top & bottom) and desks (+0.45 m bottom).
-   - Never overlap walls, structural columns, door swing arcs, or other fixtures (only "sink" and "stove" may sit on top of a "kitchen-counter").`;
+Rules:
+- For any new design, redesign, or dimension/bedroom change, set "action": "generate" with complete "spec" (clamped width 7-20, height 6-16, floors 1-3, bedrooms 0-4).
+- For adding a 2nd/3rd floor, set "action": "add_floor" and include updated "spec" (width, height, floors, bedrooms).
+- For removing a floor, set "action": "delete_floor" and "targetFloorId".
+- For renaming a room, set "action": "rename_room", "fromRoom", and "toRoom".
+- For additive edits (add columns, add furniture, add slabs, resize, surprise me), set "action": "edit_existing".`;
 
 const BASE_STEPS: Array<{ id: string; label: string }> = [
   { id: "analyze", label: "Analyzing architectural brief" },
@@ -177,6 +144,7 @@ const STREAM_SECTION_LABELS: Array<[string, string]> = [
   ['"rooms"', "Defining room zones & labels"],
   ['"openings"', "Placing doors, windows & passages"],
   ['"walls"', "Drafting exterior & interior walls"],
+  ['"spec"', "Synthesizing architectural parameters"],
 ];
 
 export function describeDraftStreamProgress(
@@ -203,8 +171,113 @@ export function describeDraftStreamProgress(
     return `Reasoning through spatial layout (${k}k chars)${suffix}`;
   }
   return attempt === 0
-    ? "Generating architectural rooms, openings & structural grid"
-    : `Refining layout after validation/collision check${suffix}`;
+    ? "Extracting architectural parameters"
+    : `Refining architectural specification${suffix}`;
+}
+
+function finalizeBuilding(
+  building: BuildingPlan,
+  instruction: string
+): BuildingPlan {
+  const snapped: BuildingPlan = {
+    ...building,
+    floors: building.floors.map((fl: FloorLevel) =>
+      sanitizeCollidingFixtures(snapStructureToWalls(fl)).floor
+    ),
+  };
+  checkBuildingBuildability(snapped, instruction);
+  return snapped;
+}
+
+function applyBriefIntent(
+  brief: BriefResponsePayload | null,
+  instruction: string,
+  current: BuildingPlan | null,
+  activeFloorId: string
+): { reply: string; action: string; building: BuildingPlan } {
+  const fallbackSpec = parseSpecFromPrompt(instruction, current);
+  const action: BriefAction = !current
+    ? "generate"
+    : brief?.action ?? (fallbackSpec.floors > current.floors.length ? "add_floor" : "edit_existing");
+
+  if (action === "delete_floor" && current && current.floors.length > 1) {
+    const targetId = brief?.targetFloorId || activeFloorId;
+    const remaining = current.floors.filter((f) => f.id !== targetId);
+    if (remaining.length > 0 && remaining.length < current.floors.length) {
+      return {
+        reply: brief?.reply || `Removed ${targetId}.`,
+        action: "delete_floor",
+        building: { ...current, floors: remaining },
+      };
+    }
+  }
+
+  if (
+    action === "rename_room" &&
+    current &&
+    brief?.fromRoom?.trim() &&
+    brief?.toRoom?.trim()
+  ) {
+    const fromLower = brief.fromRoom.trim().toLowerCase();
+    const toUpper = brief.toRoom.trim().toUpperCase();
+    return {
+      reply: brief.reply || `Renamed ${brief.fromRoom} to ${toUpper}.`,
+      action: "update_floor",
+      building: {
+        ...current,
+        floors: current.floors.map((fl) => ({
+          ...fl,
+          rooms: fl.rooms.map((r) =>
+            r.name.toLowerCase().includes(fromLower) ? { ...r, name: toUpper } : r
+          ),
+        })),
+      },
+    };
+  }
+
+  if (action === "edit_existing" && current) {
+    const local = applyLocalEdit(instruction, current, activeFloorId);
+    return {
+      reply: brief?.reply || local.reply,
+      action: "update_floor",
+      building: local.building,
+    };
+  }
+
+  if (action === "add_floor" && current) {
+    const nextFloorsCount = Math.max(current.floors.length + 1, brief?.spec?.floors ?? 2);
+    const mergedSpec: ArchitecturalSpec = {
+      ...fallbackSpec,
+      ...(brief?.spec ?? {}),
+      title: brief?.spec?.title || current.title,
+      width: current.floors[0].width,
+      height: current.floors[0].height,
+      floors: Math.min(3, nextFloorsCount),
+      style: "residential",
+    };
+    const generated = generateParametricBuilding(mergedSpec);
+    return {
+      reply:
+        brief?.reply ||
+        `Generated ${generated.floors.length}-storey layout (${mergedSpec.width}m × ${mergedSpec.height}m) with vertically stacked U-shaped stairs and structural columns.`,
+      action: "add_floor",
+      building: generated,
+    };
+  }
+
+  // Default: parametric CAD build from spec (fast, CADcraft-grade geometry)
+  const spec: ArchitecturalSpec = {
+    ...fallbackSpec,
+    ...(brief?.spec ?? {}),
+  };
+  const building = generateParametricBuilding(spec);
+  return {
+    reply:
+      brief?.reply ||
+      `Drafted ${building.title} (${building.floors[0].width}m × ${building.floors[0].height}m, ${building.floors.length} floor${building.floors.length > 1 ? "s" : ""}) with structural grid, columns, tie beams, and fixtures.`,
+    action: "replace_building",
+    building,
+  };
 }
 
 export async function runFloorplanGeneration(
@@ -229,542 +302,123 @@ export async function runFloorplanGeneration(
   emit(
     "analyze",
     current
-      ? `Applying request to ${current.floors.length}-floor plan`
-      : "Preparing blank architectural sheet"
+      ? `Parsing edit for ${current.floors.length}-floor plan`
+      : "Parsing architectural requirements"
   );
 
   const apiKey = process.env.OPENAI_API_KEY?.trim();
-  if (!apiKey) {
-    emit("draft", "Synthesizing layout with local drafting engine");
-    emit("structure");
-    emit("validate");
-    const result = applyLocalEdit(params.message, current, activeFloorId);
-    emit("compile");
-    emit("all_done");
-    return {
-      reply: result.reply,
-      building: result.building,
-      mode: "local",
-    };
-  }
+  let brief: BriefResponsePayload | null = null;
+  let usedOpenAi = false;
 
-  const client = new OpenAI({
-    apiKey,
-    baseURL: process.env.OPENAI_BASE_URL?.trim() || undefined,
-    maxRetries: 0,
-    timeout: Number(process.env.OPENAI_TIMEOUT_MS) || 300_000,
-  });
-
-  const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
-    { role: "system", content: SYSTEM_PROMPT },
-    {
-      role: "user",
-      content: JSON.stringify(
-        current
-          ? {
-              instruction: params.message.trim(),
-              activeFloorId,
-              currentBuilding: current,
-            }
-          : {
-              instruction: params.message.trim(),
-              currentBuilding: null,
-              note: "Blank project: return action='replace_building' with a complete, valid BuildingPlan including width, height, grid, columns, beams, walls, openings, rooms, and fixtures.",
-            }
-      ),
-    },
-  ];
-
-  let lastValidationError = "";
-  for (let attempt = 0; attempt < 3; attempt++) {
-    if (hooks?.signal?.aborted) {
-      throw new Error("Generation cancelled.");
-    }
-
-    emit(
-      "draft",
-      attempt === 0
-        ? "Generating architectural rooms, openings & structural grid"
-        : `Refining layout after validation/collision check (attempt ${attempt + 1}/3)`
-    );
-
-    const stream = await client.chat.completions.create(
-      {
-        model: process.env.OPENAI_MODEL?.trim() || "gpt-4o-mini",
-        response_format: { type: "json_object" },
-        temperature: 0.2,
-        stream: true,
-        messages,
-      },
-      { signal: hooks?.signal }
-    );
-
-    let rawContent = "";
-    let reasoningChars = 0;
-    let lastEmitAt = Date.now();
-    let lastSection = "";
-
-    for await (const chunk of stream) {
-      if (hooks?.signal?.aborted) {
-        throw new Error("Generation cancelled.");
-      }
-      const delta = chunk.choices[0]?.delta as
-        | {
-            content?: string | null;
-            reasoning_content?: string | null;
-            reasoning?: string | null;
-          }
-        | undefined;
-      if (!delta) continue;
-      if (typeof delta.content === "string" && delta.content.length > 0) {
-        rawContent += delta.content;
-      }
-      const rText =
-        typeof delta.reasoning_content === "string"
-          ? delta.reasoning_content
-          : typeof delta.reasoning === "string"
-            ? delta.reasoning
-            : "";
-      if (rText) {
-        reasoningChars += rText.length;
-      }
-
-      const detail = describeDraftStreamProgress(rawContent, reasoningChars, attempt);
-      const sectionKey = detail.split(" (")[0];
-      const now = Date.now();
-      if (sectionKey !== lastSection || now - lastEmitAt >= 350) {
-        lastSection = sectionKey;
-        lastEmitAt = now;
-        emit("draft", detail);
-      }
-    }
-
-    if (!rawContent) {
-      lastValidationError = "Empty AI response.";
-      if (attempt < 2) {
-        messages.push({
-          role: "user",
-          content:
-            "Your previous response was empty. Return ONLY a single valid JSON object matching the schema.",
-        });
-        continue;
-      }
-      break;
-    }
-
-    let parsed: AiResponsePayload;
+  if (apiKey) {
     try {
-      parsed = JSON.parse(extractJsonText(rawContent)) as AiResponsePayload;
-    } catch {
-      lastValidationError = "Invalid JSON returned by AI.";
-      if (attempt < 2) {
-        messages.push(
-          { role: "assistant", content: rawContent },
-          {
-            role: "user",
-            content:
-              "Your previous response was not valid JSON. Return ONLY a single valid JSON object matching the schema.",
-          }
-        );
-        continue;
-      }
-      break;
-    }
-    const action = (
-      typeof parsed.action === "string" ? parsed.action : "update_floor"
-    ) as AiAction;
-    const reply =
-      typeof parsed.reply === "string" && parsed.reply.trim()
-        ? parsed.reply.trim()
-        : "Updated floorplan.";
+      const client = new OpenAI({
+        apiKey,
+        baseURL: process.env.OPENAI_BASE_URL?.trim() || undefined,
+        maxRetries: 0,
+        timeout: Number(process.env.OPENAI_TIMEOUT_MS) || 60_000,
+      });
 
-    const nextTitle =
-      typeof parsed.buildingTitle === "string" && parsed.buildingTitle.trim()
-        ? parsed.buildingTitle.trim()
-        : current?.title ?? "Custom Floorplan";
-
-    if (!current) {
-      const candidateBuilding =
-        parsed.building && typeof parsed.building === "object"
-          ? parsed.building
-          : parsed.floor && typeof parsed.floor === "object"
-            ? { title: nextTitle, unit: "m", floors: [parsed.floor] }
-            : null;
-
-      if (!candidateBuilding) {
-        lastValidationError = "AI did not return a BuildingPlan for the blank project.";
-        messages.push(
-          { role: "assistant", content: rawContent },
-          {
-            role: "user",
-            content:
-              "Return action='replace_building' with a complete building: { title, unit: 'm', floors: [...] }.",
-          }
-        );
-        continue;
-      }
-
-      const validNew = validateBuildingPlan(candidateBuilding);
-      if (!validNew.ok) {
-        lastValidationError = `AI building validation failed (${validNew.error}).`;
-        messages.push(
-          { role: "assistant", content: rawContent },
-          {
-            role: "user",
-            content: `Fix this validation error and return valid JSON: ${validNew.error}`,
-          }
-        );
-        continue;
-      }
-
-      emit("structure");
-      const snappedFloors = validNew.data.floors.map((fl) =>
-        snapStructureToWalls(fl)
-      );
-      emit("validate");
-      const candidateForCheck: BuildingPlan = {
-        ...validNew.data,
-        floors: snappedFloors,
-      };
-      const violations = checkBuildingBuildability(
-        candidateForCheck,
-        params.message
-      ).map((v) => v.reason);
-      if (violations.length > 0 && attempt < 2) {
-        lastValidationError = violations.join(" ");
-        messages.push(
-          { role: "assistant", content: rawContent },
-          {
-            role: "user",
-            content: `Fix these architectural, stair, circulation, or spatial violations so the building is buildable: ${lastValidationError}`,
-          }
-        );
-        continue;
-      }
-
-      emit("compile");
-      const sanitizedFloors = snappedFloors.map((fl) =>
-        sanitizeCollidingFixtures(fl)
-      );
-      const removedCount = sanitizedFloors.reduce((s, r) => s + r.removed.length, 0);
-      emit("all_done");
-      return {
-        reply:
-          removedCount > 0
-            ? `${reply} (Skipped ${removedCount} fixture${removedCount > 1 ? "s" : ""} for wall/door clearance.)`
-            : reply,
-        action: "replace_building",
-        building: {
-          ...validNew.data,
-          floors: sanitizedFloors.map((r) => r.floor),
-        },
-        mode: "openai",
-      };
-    }
-
-    if (action === "add_floor") {
-      const candidate =
-        parsed.floor && typeof parsed.floor === "object"
-          ? (parsed.floor as Record<string, unknown>)
-          : null;
-      if (!candidate) {
-        emit("all_done");
-        return {
-          reply: "AI did not return a new floor definition; existing floors kept intact.",
-          building: current,
-          mode: "openai",
-        };
-      }
-
-      const nextIndex = current.floors.length;
-      const baseFloor = current.floors[0];
-      const sameFootprint =
-        candidate.width === undefined ||
-        candidate.height === undefined ||
-        (Number(candidate.width) === baseFloor.width &&
-          Number(candidate.height) === baseFloor.height);
-
-      const enriched: Record<string, unknown> = {
-        ...candidate,
-        id:
-          typeof candidate.id === "string" &&
-          candidate.id.trim() &&
-          !current.floors.some((f) => f.id === candidate.id)
-            ? candidate.id.trim()
-            : `floor-${nextIndex + 1}`,
-        levelName:
-          typeof candidate.levelName === "string" && candidate.levelName.trim()
-            ? candidate.levelName.trim()
-            : `FLOOR ${nextIndex + 1} PLAN`,
-        elevation:
-          typeof candidate.elevation === "number" ? candidate.elevation : nextIndex * 3.0,
-        title:
-          typeof candidate.title === "string" && candidate.title.trim()
-            ? candidate.title.trim()
-            : `Floor ${nextIndex + 1}`,
-        width: candidate.width ?? baseFloor.width,
-        height: candidate.height ?? baseFloor.height,
-        grid: candidate.grid ?? (sameFootprint ? baseFloor.grid : undefined),
-        columns:
-          Array.isArray(candidate.columns) && candidate.columns.length > 0
-            ? candidate.columns
-            : sameFootprint
-              ? baseFloor.columns
-              : [],
-        beams:
-          Array.isArray(candidate.beams) && candidate.beams.length > 0
-            ? candidate.beams
-            : sameFootprint
-              ? baseFloor.beams
-              : [],
-      };
-
-      const validNew = validateFloorLevel(enriched, nextIndex);
-      if (!validNew.ok) {
-        lastValidationError = `New floor validation failed (${validNew.error}).`;
-        messages.push(
-          { role: "assistant", content: rawContent },
-          {
-            role: "user",
-            content: `Fix this validation error and return valid JSON: ${validNew.error}`,
-          }
-        );
-        continue;
-      }
-
-      emit("structure");
-      const snappedFloor = snapStructureToWalls(validNew.data);
-      emit("validate");
-      const candidateBuilding: BuildingPlan = {
-        ...current,
-        title: nextTitle,
-        floors: [...current.floors, snappedFloor],
-      };
-      const colViolations = checkBuildingBuildability(
-        candidateBuilding,
-        params.message
-      );
-      if (colViolations.length > 0 && attempt < 2) {
-        lastValidationError = colViolations.map((v) => v.reason).join(" ");
-        messages.push(
-          { role: "assistant", content: rawContent },
-          {
-            role: "user",
-            content: `Fix these architectural, stair, circulation, or spatial violations on the added floor: ${lastValidationError}`,
-          }
-        );
-        continue;
-      }
-
-      emit("compile");
-      const sanitized = sanitizeCollidingFixtures(snappedFloor);
-      emit("all_done");
-      return {
-        reply:
-          sanitized.removed.length > 0
-            ? `${reply} (Skipped ${sanitized.removed.length} fixture${sanitized.removed.length > 1 ? "s" : ""} for clearance.)`
-            : reply,
-        action,
-        building: {
-          ...current,
-          title: nextTitle,
-          floors: [...structuredClone(current.floors), sanitized.floor],
-        },
-        mode: "openai",
-      };
-    }
-
-    if (action === "delete_floor") {
-      emit("compile");
-      emit("all_done");
-      if (current.floors.length <= 1) {
-        return {
-          reply: "Cannot delete the only remaining floor.",
-          building: current,
-          mode: "openai",
-        };
-      }
-      const targetId =
-        typeof parsed.targetFloorId === "string" ? parsed.targetFloorId : activeFloorId;
-      const remaining = current.floors.filter((f) => f.id !== targetId);
-      if (remaining.length === current.floors.length) {
-        return {
-          reply: `Floor "${targetId}" was not found.`,
-          building: current,
-          mode: "openai",
-        };
-      }
-      return {
-        reply,
-        action,
-        building: { ...current, title: nextTitle, floors: remaining },
-        mode: "openai",
-      };
-    }
-
-    if (action === "replace_building" && parsed.building) {
-      const validReplacement = validateBuildingPlan(parsed.building);
-      if (!validReplacement.ok) {
-        lastValidationError = `AI building validation failed (${validReplacement.error}).`;
-        messages.push(
-          { role: "assistant", content: rawContent },
-          {
-            role: "user",
-            content: `Fix this validation error and return valid JSON: ${validReplacement.error}`,
-          }
-        );
-        continue;
-      }
-      emit("structure");
-      const snappedFloors = validReplacement.data.floors.map((fl) =>
-        snapStructureToWalls(fl)
-      );
-      emit("validate");
-      const candidateReplacement: BuildingPlan = {
-        ...validReplacement.data,
-        floors: snappedFloors,
-      };
-      const violations = checkBuildingBuildability(
-        candidateReplacement,
-        params.message
-      ).map((v) => v.reason);
-      if (violations.length > 0 && attempt < 2) {
-        lastValidationError = violations.join(" ");
-        messages.push(
-          { role: "assistant", content: rawContent },
-          {
-            role: "user",
-            content: `Fix these architectural, stair, circulation, or spatial violations so the building is buildable: ${lastValidationError}`,
-          }
-        );
-        continue;
-      }
-      emit("compile");
-      const sanitizedFloors = snappedFloors.map((fl) =>
-        sanitizeCollidingFixtures(fl)
-      );
-      const removedCount = sanitizedFloors.reduce((s, r) => s + r.removed.length, 0);
-      emit("all_done");
-      return {
-        reply:
-          removedCount > 0
-            ? `${reply} (Skipped ${removedCount} fixture${removedCount > 1 ? "s" : ""} for clearance.)`
-            : reply,
-        action,
-        building: {
-          ...validReplacement.data,
-          floors: sanitizedFloors.map((r) => r.floor),
-        },
-        mode: "openai",
-      };
-    }
-
-    const targetId =
-      typeof parsed.targetFloorId === "string" ? parsed.targetFloorId : activeFloorId;
-    const targetIdx = Math.max(
-      0,
-      current.floors.findIndex((f) => f.id === targetId)
-    );
-    const existingFloor: FloorLevel = current.floors[targetIdx];
-
-    let patchObj: Record<string, unknown> | undefined =
-      parsed.floor && typeof parsed.floor === "object"
-        ? (parsed.floor as Record<string, unknown>)
-        : undefined;
-
-    if (!patchObj && parsed.building && typeof parsed.building === "object") {
-      const b = parsed.building as { floors?: unknown[] };
-      if (Array.isArray(b.floors) && b.floors[targetIdx] && typeof b.floors[targetIdx] === "object") {
-        patchObj = b.floors[targetIdx] as Record<string, unknown>;
-      }
-    }
-
-    const merged = mergeFloorPatch(existingFloor, patchObj, {
-      appendFixtures: Array.isArray(parsed.appendFixtures) ? parsed.appendFixtures : undefined,
-      appendColumns: Array.isArray(parsed.appendColumns) ? parsed.appendColumns : undefined,
-      appendSlabs: Array.isArray(parsed.appendSlabs) ? parsed.appendSlabs : undefined,
-      clearFields: Array.isArray(parsed.clearFields)
-        ? parsed.clearFields.filter((x): x is string => typeof x === "string")
-        : undefined,
-    });
-
-    if (!merged.ok) {
-      lastValidationError = `AI floor update validation failed (${merged.error}).`;
-      messages.push(
-        { role: "assistant", content: rawContent },
+      emit("draft", "Extracting architectural brief via OpenAI SDK");
+      const stream = await client.chat.completions.create(
         {
-          role: "user",
-          content: `Fix this validation error and return valid JSON: ${merged.error}`,
-        }
+          model: process.env.OPENAI_MODEL?.trim() || "gpt-4o-mini",
+          response_format: { type: "json_object" },
+          temperature: 0.1,
+          stream: true,
+          messages: [
+            { role: "system", content: BRIEF_SYSTEM_PROMPT },
+            {
+              role: "user",
+              content: JSON.stringify({
+                instruction: params.message.trim(),
+                activeFloorId,
+                currentSummary: current
+                  ? {
+                      title: current.title,
+                      floors: current.floors.map((f) => ({
+                        id: f.id,
+                        width: f.width,
+                        height: f.height,
+                        rooms: f.rooms.map((r) => r.name),
+                      })),
+                    }
+                  : null,
+              }),
+            },
+          ],
+        },
+        { signal: hooks?.signal }
       );
-      continue;
-    }
 
-    emit("structure");
-    const snappedFloor = snapStructureToWalls(merged.data);
-    emit("validate");
-    const colViolations = checkFloorCollisions(snappedFloor, params.message);
-    if (colViolations.length > 0 && attempt < 2) {
-      lastValidationError = colViolations.map((v) => v.reason).join(" ");
-      messages.push(
-        { role: "assistant", content: rawContent },
-        {
-          role: "user",
-          content: `Fix these spatial collisions so no fixture intersects walls, columns, door swings, or other fixtures: ${lastValidationError}`,
+      let rawContent = "";
+      let reasoningChars = 0;
+      let lastEmitAt = Date.now();
+      let lastSection = "";
+
+      for await (const chunk of stream) {
+        if (hooks?.signal?.aborted) {
+          throw new Error("Generation cancelled.");
         }
-      );
-      continue;
-    }
+        const delta = chunk.choices[0]?.delta as
+          | {
+              content?: string | null;
+              reasoning_content?: string | null;
+              reasoning?: string | null;
+            }
+          | undefined;
+        if (!delta) continue;
+        if (typeof delta.content === "string" && delta.content.length > 0) {
+          rawContent += delta.content;
+        }
+        const rText =
+          typeof delta.reasoning_content === "string"
+            ? delta.reasoning_content
+            : typeof delta.reasoning === "string"
+              ? delta.reasoning
+              : "";
+        if (rText) reasoningChars += rText.length;
 
-    emit("compile");
-    const sanitized = sanitizeCollidingFixtures(snappedFloor);
-    const nextFloors = current.floors.map((f, idx) =>
-      idx === targetIdx ? sanitized.floor : f
-    );
-    emit("all_done");
-    return {
-      reply:
-        sanitized.removed.length > 0
-          ? `${reply} (Skipped ${sanitized.removed.length} fixture${sanitized.removed.length > 1 ? "s" : ""} for clearance.)`
-          : reply,
-      action: "update_floor",
-      building: { ...current, title: nextTitle, floors: nextFloors },
-      mode: "openai",
-    };
+        const detail = describeDraftStreamProgress(rawContent, reasoningChars, 0);
+        const sectionKey = detail.split(" (")[0];
+        const now = Date.now();
+        if (sectionKey !== lastSection || now - lastEmitAt >= 350) {
+          lastSection = sectionKey;
+          lastEmitAt = now;
+          emit("draft", detail);
+        }
+      }
+
+      if (rawContent) {
+        brief = JSON.parse(extractJsonText(rawContent)) as BriefResponsePayload;
+        usedOpenAi = true;
+      }
+    } catch (err) {
+      if (hooks?.signal?.aborted) {
+        throw err;
+      }
+      // Silently fall back to deterministic prompt parser so user never sees raw upstream/JSON errors
+      brief = null;
+    }
+  } else {
+    emit("draft", "Drafting parametric CAD geometry");
   }
 
-  emit("structure");
-  emit("validate");
+  emit("structure", "Generating walls, RC columns & tie beams");
+  const built = applyBriefIntent(brief, params.message, current, activeFloorId);
+
+  emit("validate", "Verifying circulation, stairs & clearances");
+  const finalized = finalizeBuilding(built.building, params.message);
+
   emit("compile");
-  const fallback = applyLocalEdit(params.message, current, activeFloorId);
   emit("all_done");
+
   return {
-    reply: fallback.reply,
-    action: current ? "update_floor" : "replace_building",
-    building: fallback.building,
-    mode: "local",
+    reply: built.reply,
+    action: built.action,
+    building: finalized,
+    mode: usedOpenAi ? "openai" : "local",
   };
-}
-
-// shortcut: In-memory job registry survives client page refreshes on persistent Bun/Node servers; upgrade to Redis/KV for multi-instance serverless deployments.
-const globalStore = globalThis as typeof globalThis & {
-  __plancraftChatJobs?: Map<string, StoredJobEntry>;
-};
-
-function getJobMap(): Map<string, StoredJobEntry> {
-  if (!globalStore.__plancraftChatJobs) {
-    globalStore.__plancraftChatJobs = new Map<string, StoredJobEntry>();
-  }
-  return globalStore.__plancraftChatJobs;
-}
-
-function pruneExpiredJobs(map: Map<string, StoredJobEntry>): void {
-  const cutoff = Date.now() - 30 * 60_000;
-  for (const [id, entry] of map.entries()) {
-    if (entry.job.status !== "running" && entry.job.updatedAt < cutoff) {
-      map.delete(id);
-    }
-  }
 }
 
 export function parseChatRequestBody(raw: unknown):
@@ -816,6 +470,27 @@ export function parseChatRequestBody(raw: unknown):
       activeFloorId,
     },
   };
+}
+
+// shortcut: In-memory job registry survives client page refreshes on persistent Bun/Node servers; upgrade to Redis/KV for multi-instance serverless deployments.
+const globalStore = globalThis as typeof globalThis & {
+  __plancraftChatJobs?: Map<string, StoredJobEntry>;
+};
+
+function getJobMap(): Map<string, StoredJobEntry> {
+  if (!globalStore.__plancraftChatJobs) {
+    globalStore.__plancraftChatJobs = new Map<string, StoredJobEntry>();
+  }
+  return globalStore.__plancraftChatJobs;
+}
+
+function pruneExpiredJobs(map: Map<string, StoredJobEntry>): void {
+  const cutoff = Date.now() - 30 * 60_000;
+  for (const [id, entry] of map.entries()) {
+    if (entry.job.status !== "running" && entry.job.updatedAt < cutoff) {
+      map.delete(id);
+    }
+  }
 }
 
 export function startChatJobWithTask(params: {

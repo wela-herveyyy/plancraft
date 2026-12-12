@@ -30,6 +30,10 @@ import {
   getChatJob,
   startChatJob,
 } from "../chat-jobs";
+import {
+  generateParametricBuilding,
+  parseSpecFromPrompt,
+} from "./parametric";
 
 describe("multi-floor BuildingPlan schema & preservation merge", () => {
   it("validates all building presets including the 2-storey house", () => {
@@ -621,5 +625,31 @@ describe("resilient dimensions & server background chat jobs", () => {
       expect(normalized.data.openings.map((o) => o.kind)).toEqual(["door", "window"]);
       expect(normalized.data.rooms).toEqual([]);
     }
+  });
+});
+
+describe("CADcraft-grade parametric floorplan generator", () => {
+  it("generates zero-violation CAD plans across residential, multi-storey, studio, and office specs", () => {
+    const specs = [
+      { width: 11, height: 8, floors: 1, style: "residential" as const, bedrooms: 2 },
+      { width: 12, height: 9, floors: 1, style: "residential" as const, bedrooms: 3 },
+      { width: 8, height: 9, floors: 2, style: "residential" as const, bedrooms: 3 },
+      { width: 10, height: 10, floors: 2, style: "residential" as const, bedrooms: 3 },
+      { width: 8, height: 6, floors: 1, style: "studio" as const, bedrooms: 1 },
+      { width: 12, height: 8, floors: 1, style: "office" as const, bedrooms: 0 },
+    ];
+
+    for (const spec of specs) {
+      const building = generateParametricBuilding(spec);
+      expect(validateBuildingPlan(building).ok).toBe(true);
+      expect(checkBuildingBuildability(building)).toEqual([]);
+    }
+
+    const parsed = parseSpecFromPrompt("Design a 12m x 9m two-storey house with 3 bedrooms and slabs");
+    expect(parsed.width).toBe(12);
+    expect(parsed.height).toBe(9);
+    expect(parsed.floors).toBe(2);
+    expect(parsed.bedrooms).toBe(3);
+    expect(parsed.includeSlabs).toBe(true);
   });
 });

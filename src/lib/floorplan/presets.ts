@@ -100,9 +100,9 @@ export const PRESET_2BR_APARTMENT: Floorplan = {
     { id: "win-bed2-n", wallId: "w-north", kind: "window", offset: 7.7, width: 2.0 },
     { id: "win-living-w", wallId: "w-west", kind: "window", offset: 1.4, width: 2.2 },
     { id: "win-bed1-e", wallId: "w-east", kind: "window", offset: 1.1, width: 1.6 },
-    { id: "win-bed2-e", wallId: "w-east", kind: "window", offset: 5.0, width: 1.6 },
+    { id: "win-bed2-e", wallId: "w-east", kind: "window", offset: 5.4, width: 1.5 },
     { id: "pass-living", wallId: "w-hall-west", kind: "passage", offset: 1.6, width: 1.4 },
-    { id: "pass-kitchen", wallId: "w-kitchen", kind: "passage", offset: 2.4, width: 2.0 },
+    { id: "pass-kitchen", wallId: "w-kitchen", kind: "passage", offset: 2.4, width: 1.8 },
     { id: "door-bath", wallId: "w-bath", kind: "door", offset: 0.28, width: 0.75, swing: "in-left" },
     { id: "door-bed1", wallId: "w-hall-east", kind: "door", offset: 2.8, width: 0.85, swing: "out-right" },
     { id: "door-bed2", wallId: "w-hall-east", kind: "door", offset: 4.05, width: 0.85, swing: "out-left" },
@@ -165,7 +165,7 @@ export const PRESET_1BR_STUDIO: Floorplan = {
     { id: "win-bed-s", wallId: "w-south", kind: "window", offset: 5.4, width: 1.6 },
     { id: "win-kitchen-n", wallId: "w-north", kind: "window", offset: 1.2, width: 2.0 },
     { id: "win-bath-n", wallId: "w-north", kind: "window", offset: 5.6, width: 1.0 },
-    { id: "win-living-w", wallId: "w-west", kind: "window", offset: 1.6, width: 2.0 },
+    { id: "win-living-w", wallId: "w-west", kind: "window", offset: 0.8, width: 2.0 },
     { id: "door-bed", wallId: "w-bed", kind: "door", offset: 2.1, width: 0.85, swing: "out-left" },
     { id: "door-bath", wallId: "w-bath", kind: "door", offset: 0.4, width: 0.75, swing: "in-left" },
   ],
@@ -199,7 +199,12 @@ const GRID_OFFICE: GridSystem = {
     { label: "4", pos: 7.9 },
   ],
 };
-const STRUCT_OFFICE = buildGridColumnsAndBeams(GRID_OFFICE, 0.3);
+const RAW_STRUCT_OFFICE = buildGridColumnsAndBeams(GRID_OFFICE, 0.3);
+// Omit col-B2 so no column floats inside the open workspace
+const STRUCT_OFFICE = {
+  columns: RAW_STRUCT_OFFICE.columns.filter((c) => c.id !== "col-B2"),
+  beams: RAW_STRUCT_OFFICE.beams,
+};
 
 export const PRESET_SMALL_OFFICE: Floorplan = {
   title: "Small Studio Office",
@@ -225,10 +230,10 @@ export const PRESET_SMALL_OFFICE: Floorplan = {
     { id: "win-office-s", wallId: "w-south", kind: "window", offset: 8.2, width: 2.6 },
     { id: "win-open-n", wallId: "w-north", kind: "window", offset: 3.6, width: 2.8 },
     { id: "win-conf-n", wallId: "w-north", kind: "window", offset: 8.2, width: 2.6 },
-    { id: "win-open-w", wallId: "w-west", kind: "window", offset: 1.4, width: 2.6 },
-    { id: "win-conf-e", wallId: "w-east", kind: "window", offset: 5.0, width: 1.8 },
+    { id: "win-open-w", wallId: "w-west", kind: "window", offset: 1.0, width: 2.4 },
+    { id: "win-conf-e", wallId: "w-east", kind: "window", offset: 5.5, width: 1.8 },
     { id: "door-office", wallId: "w-zone", kind: "door", offset: 2.4, width: 0.9, swing: "out-right" },
-    { id: "door-conf", wallId: "w-zone", kind: "door", offset: 4.4, width: 0.9, swing: "out-left" },
+    { id: "door-conf", wallId: "w-zone", kind: "door", offset: 4.2, width: 0.85, swing: "out-left" },
     { id: "door-wc", wallId: "w-wc-east", kind: "door", offset: 0.6, width: 0.8, swing: "in-left" },
   ],
   rooms: [
@@ -293,7 +298,7 @@ const FLOOR_1_HOUSE: FloorLevel = {
     { id: "win-foyer-s", wallId: "w-south", kind: "window", offset: 5.2, width: 1.8 },
     { id: "win-dining-n", wallId: "w-north", kind: "window", offset: 1.1, width: 1.8 },
     { id: "door-service", wallId: "w-north", kind: "door", offset: 4.5, width: 0.8, swing: "out-left" },
-    { id: "win-living-w", wallId: "w-west", kind: "window", offset: 1.4, width: 2.2 },
+    { id: "win-living-w", wallId: "w-west", kind: "window", offset: 0.8, width: 1.8 },
     { id: "win-dining-w", wallId: "w-west", kind: "window", offset: 6.2, width: 1.8 },
     { id: "win-kitchen-e", wallId: "w-east", kind: "window", offset: 6.5, width: 1.5 },
     { id: "pass-living-foyer", wallId: "w-spine", kind: "passage", offset: 0.8, width: 1.8 },
@@ -358,12 +363,12 @@ const FLOOR_2_HOUSE: FloorLevel = {
     { id: "win2-br3-s", wallId: "w2-south", kind: "window", offset: 5.0, width: 1.8 },
     { id: "win2-br2-n", wallId: "w2-north", kind: "window", offset: 1.1, width: 1.8 },
     { id: "win2-cr2-n", wallId: "w2-north", kind: "window", offset: 6.3, width: 0.9 },
-    { id: "win2-master-w", wallId: "w2-west", kind: "window", offset: 1.3, width: 2.0 },
-    { id: "win2-br2-w", wallId: "w2-west", kind: "window", offset: 5.8, width: 1.8 },
+    { id: "win2-master-w", wallId: "w2-west", kind: "window", offset: 0.8, width: 1.8 },
+    { id: "win2-br2-w", wallId: "w2-west", kind: "window", offset: 6.1, width: 1.8 },
     { id: "win2-br3-e", wallId: "w2-east", kind: "window", offset: 0.9, width: 1.5 },
     { id: "door2-master", wallId: "w2-spine", kind: "door", offset: 3.6, width: 0.85, swing: "in-left" },
-    { id: "door2-br2", wallId: "w2-spine", kind: "door", offset: 5.1, width: 0.85, swing: "in-right" },
-    { id: "door2-br3", wallId: "w2-br3-n", kind: "door", offset: 0.4, width: 0.85, swing: "out-left" },
+    { id: "door2-br2", wallId: "w2-spine", kind: "door", offset: 4.8, width: 0.85, swing: "in-right" },
+    { id: "door2-br3", wallId: "w2-br3-n", kind: "door", offset: 1.8, width: 0.85, swing: "in-left" },
     { id: "door2-cr2", wallId: "w2-cr2-s", kind: "door", offset: 0.3, width: 0.75, swing: "in-left" },
   ],
   rooms: [

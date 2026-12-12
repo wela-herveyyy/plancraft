@@ -57,10 +57,20 @@ FloorLevel JSON fields:
 - grid: { xAxes: [{ label, pos }], yAxes: [{ label, pos }] }
 - fixtures: [{ id, kind: "bed"|"sofa"|"dining"|"desk"|"kitchen-counter"|"stove"|"sink"|"toilet"|"shower"|"stairs", x, y, width, height, label?, layout?: "straight"|"u-shaped", direction?: "up"|"down", underLabel? }]
 
-SPATIAL & COMMONSENSE RULES FOR FIXTURES (ENFORCED SERVER-SIDE):
-- Place every fixture strictly inside its room's interior bounds ([room.x + 0.04, room.x + room.width - 0.04]).
-- Never let a fixture intersect any wall, structural column, or another fixture (only "sink" and "stove" may sit on top of a "kitchen-counter").
-- Never place furniture, stairs, or plumbing inside any door's 90-degree swing arc clearance zone.`;
+SPATIAL & STRUCTURAL COMMONSENSE RULES (ENFORCED SERVER-SIDE):
+1. STRUCTURAL GRID & COLUMNS (NEVER FLOAT COLUMNS INSET FROM WALLS):
+   - Perimeter grid axes MUST lie directly on exterior wall centerlines: xAxes[0].pos = 0.10, xAxes[last].pos = width - 0.10, yAxes[0].pos = 0.10, yAxes[last].pos = height - 0.10.
+   - Interior grid axes and columns MUST sit directly on interior partition wall centerlines where walls meet — NEVER floating inside rooms, showers, or inside any door, window, or passage opening.
+   - Tie beams MUST connect columns directly along those wall/grid centerlines.
+2. STAIRS:
+   - Always use layout: "u-shaped" (width >= 1.60m, height >= 2.60m) for 3.0m storeys unless a straight >= 3.50m run fits, and leave >= 0.85m clear bottom landing in front of the stair foot (never swing an entry or bedroom door into the stairs).
+3. CIRCULATION & LABELS:
+   - Every room on a floor MUST have a unique name (e.g., BEDROOM 1, BEDROOM 2, BEDROOM 3 — never duplicate room names).
+   - Bedroom doors must open onto a hallway, foyer, or living zone — NEVER directly into a dedicated kitchen.
+4. FURNITURE & FIXTURE CLEARANCE:
+   - Place every fixture strictly inside its room's interior bounds ([room.x + 0.04, room.x + room.width - 0.04]).
+   - Account for drawn chairs around dining tables (+0.40 m top & bottom) and desks (+0.45 m bottom).
+   - Never overlap walls, structural columns, door swing arcs, or other fixtures (only "sink" and "stove" may sit on top of a "kitchen-counter").`;
 
 type AiAction = "add_floor" | "update_floor" | "delete_floor" | "replace_building";
 

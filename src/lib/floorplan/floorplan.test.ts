@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import {
+  checkFloorBuildability,
   checkFloorCollisions,
   sanitizeCollidingFixtures,
 } from "./collisions";
@@ -131,27 +132,60 @@ describe("local fallback editor", () => {
     expect(res.building.floors[0]).toEqual(PRESET_2BR_BUILDING.floors[0]);
     expect(res.building.floors[1].rooms.length).toBeGreaterThanOrEqual(4);
     expect(validateBuildingPlan(res.building).ok).toBe(true);
+    for (const fl of res.building.floors) {
+      expect(checkFloorBuildability(fl)).toEqual([]);
+    }
   });
 });
 
-describe("spatial commonsense & collision checks", () => {
-  it("confirms all built-in presets have zero wall, door, column, or fixture collisions", () => {
+describe("spatial commonsense & buildability checks", () => {
+  it("confirms all built-in presets have zero wall, door, column, stair, or circulation violations", () => {
     for (const preset of BUILDING_PRESETS) {
       for (const floor of preset.plan.floors) {
-        expect(checkFloorCollisions(floor)).toEqual([]);
+        expect(checkFloorBuildability(floor)).toEqual([]);
       }
     }
+  });
+
+  it("detects floating columns, columns inside door openings, steep straight stairs, dining chair collisions, and duplicate rooms", () => {
+    const floor = structuredClone(PRESET_2BR_BUILDING.floors[0]);
+    floor.columns = [
+      ...(floor.columns ?? []),
+      // Floating column inset 0.50m off walls
+      { id: "col-float", x: 2.0, y: 2.0, width: 0.3, depth: 0.3 },
+      // Column placed in the middle of entry door opening (x=5.15..6.10, y=0.1)
+      { id: "col-door", x: 5.6, y: 0.1, width: 0.3, depth: 0.3 },
+    ];
+    floor.rooms.push({
+      id: "r-dup",
+      name: "BEDROOM 1",
+      x: 1.0,
+      y: 1.0,
+      width: 2.0,
+      height: 2.0,
+    });
+    floor.fixtures = [
+      ...(floor.fixtures ?? []),
+      // Straight stair too steep (< 3.5m run)
+      { id: "bad-stair", kind: "stairs", layout: "straight", x: 3.0, y: 1.8, width: 1.0, height: 2.2 },
+      // Dining table at y=4.35 with height=0.80 -> top chairs reach y=5.55 across kitchen wall y=5.26
+      { id: "bad-chair-wall", kind: "dining", x: 0.5, y: 4.35, width: 1.4, height: 0.8 },
+    ];
+
+    const violations = checkFloorBuildability(floor);
+    expect(violations.some((v) => v.fixtureId === "col-float")).toBe(true);
+    expect(violations.some((v) => v.fixtureId === "col-door")).toBe(true);
+    expect(violations.some((v) => v.fixtureId === "r-dup")).toBe(true);
+    expect(violations.some((v) => v.fixtureId === "bad-stair")).toBe(true);
+    expect(violations.some((v) => v.fixtureId === "bad-chair-wall")).toBe(true);
   });
 
   it("detects wall penetration, door swing blocking, and overlapping furniture while allowing sink on counter", () => {
     const floor = structuredClone(PRESET_2BR_BUILDING.floors[0]);
     floor.fixtures = [
       ...(floor.fixtures ?? []),
-      // Penetrates hallway vertical partition at x=4.66
       { id: "bad-wall", kind: "desk", x: 4.3, y: 1.0, width: 1.0, height: 0.6 },
-      // Blocks main entry door swing (x: 5.15..6.10, y: 0.20..1.15)
       { id: "bad-door", kind: "sofa", x: 5.2, y: 0.4, width: 0.8, height: 0.6 },
-      // Overlaps existing bed fx-bed1 (8.45..10.25, 0.45..2.45)
       { id: "bad-overlap", kind: "desk", x: 8.6, y: 0.6, width: 1.0, height: 0.8 },
     ];
 
@@ -159,7 +193,6 @@ describe("spatial commonsense & collision checks", () => {
     expect(violations.some((v) => v.fixtureId === "bad-wall")).toBe(true);
     expect(violations.some((v) => v.fixtureId === "bad-door")).toBe(true);
     expect(violations.some((v) => v.fixtureId === "bad-overlap")).toBe(true);
-    // Existing sink/stove on kitchen counter must remain allowed
     expect(violations.some((v) => v.fixtureId === "fx-k-sink")).toBe(false);
 
     const sanitized = sanitizeCollidingFixtures(floor);

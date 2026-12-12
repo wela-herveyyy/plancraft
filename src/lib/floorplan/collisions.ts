@@ -1,5 +1,5 @@
 import { compileFloorplan } from "./geometry";
-import type { Fixture, FloorLevel, Floorplan } from "./schema";
+import type { Fixture, FloorLevel, Floorplan, Room, Wall } from "./schema";
 
 export interface SpatialViolation {
   fixtureId: string;
@@ -53,13 +53,55 @@ function canShareCounter(a: Fixture, b: Fixture): boolean {
   );
 }
 
-function fixtureBox(f: Fixture): AABB {
+/**
+ * Computes the true floor footprint of a fixture, including drawn chairs
+ * for dining tables (+0.40 m top/bottom) and desks (+0.45 m bottom).
+ */
+export function fixtureCollisionBox(f: Fixture): AABB {
+  if (f.kind === "dining") {
+    return {
+      minX: f.x,
+      minY: f.y - 0.4,
+      maxX: f.x + f.width,
+      maxY: f.y + f.height + 0.4,
+    };
+  }
+  if (f.kind === "desk") {
+    return {
+      minX: f.x,
+      minY: f.y - 0.45,
+      maxX: f.x + f.width,
+      maxY: f.y + f.height,
+    };
+  }
   return {
     minX: f.x,
     minY: f.y,
     maxX: f.x + f.width,
     maxY: f.y + f.height,
   };
+}
+
+function pointToSegmentDist(
+  px: number,
+  py: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number
+): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-8) return Math.hypot(px - x1, py - y1);
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+function roomAtPoint(rooms: Room[], px: number, py: number): Room | undefined {
+  return rooms.find(
+    (r) => px >= r.x && px <= r.x + r.width && py >= r.y && py <= r.y + r.height
+  );
 }
 
 function findSingleFixtureViolation(
@@ -70,7 +112,7 @@ function findSingleFixtureViolation(
   colBoxes: Array<{ id: string; box: AABB }>,
   priorFixtures: Fixture[]
 ): string | null {
-  const raw = fixtureBox(f);
+  const raw = fixtureCollisionBox(f);
 
   // 1. Envelope bounds (allow flush against 0.20 m exterior wall)
   if (
@@ -79,7 +121,7 @@ function findSingleFixtureViolation(
     raw.maxX > plan.width - 0.18 ||
     raw.maxY > plan.height - 0.18
   ) {
-    return `Fixture "${f.id}" (${f.kind}) extends outside interior building envelope.`;
+    return `Fixture "${f.id}" (${f.kind}) or its chairs extend outside the interior envelope.`;
   }
 
   // 2. Wall penetration
@@ -105,10 +147,33 @@ function findSingleFixtureViolation(
     }
   }
 
-  // 5. Fixture-to-fixture overlap (sink/stove may sit on kitchen-counter)
+  // 5. Stair buildability & bottom landing clearance
+  if (f.kind === "stairs") {
+    const isUShaped =
+      f.layout === "u-shaped" || (!f.layout && f.width >= 1.4 && f.height >= 2.2);
+    if (!isUShaped && f.height < 3.5) {
+      return `Straight stair "${f.id}" (${f.height.toFixed(2)}m run) is too steep for a 3.0m storey; use layout: "u-shaped" (width >= 1.5m, height >= 2.4m) or >= 3.5m run.`;
+    }
+    if (isUShaped && (f.width < 1.5 || f.height < 2.4)) {
+      return `U-shaped stair "${f.id}" (${f.width.toFixed(2)}m x ${f.height.toFixed(2)}m) is too compact; minimum 1.5m x 2.4m.`;
+    }
+    const landingBox: AABB = {
+      minX: f.x + 0.05,
+      minY: f.y - 0.8,
+      maxX: f.x + f.width - 0.05,
+      maxY: f.y - 0.04,
+    };
+    for (const d of doorBoxes) {
+      if (intersects(landingBox, d.box)) {
+        return `Door "${d.openingId}" swings into the foot of stair "${f.id}" without a bottom landing.`;
+      }
+    }
+  }
+
+  // 6. Fixture-to-fixture overlap (sink/stove may sit on kitchen-counter)
   for (const other of priorFixtures) {
     if (canShareCounter(f, other)) continue;
-    if (intersects(wallCheckBox, shrinkBox(fixtureBox(other), 0.03))) {
+    if (intersects(wallCheckBox, shrinkBox(fixtureCollisionBox(other), 0.03))) {
       return `Fixture "${f.id}" (${f.kind}) overlaps fixture "${other.id}" (${other.kind}).`;
     }
   }
@@ -140,12 +205,147 @@ function buildObstacleBoxes(plan: Floorplan) {
   return { wallBoxes, doorBoxes, colBoxes };
 }
 
-export function checkFloorCollisions(plan: Floorplan): SpatialViolation[] {
-  const fixtures = plan.fixtures ?? [];
-  if (fixtures.length === 0) return [];
-
-  const { wallBoxes, doorBoxes, colBoxes } = buildObstacleBoxes(plan);
+function checkColumnAlignmentAndOpenings(
+  plan: Floorplan,
+  doorBoxes: Array<{ openingId: string; box: AABB }>
+): SpatialViolation[] {
   const violations: SpatialViolation[] = [];
+  const wallById = new Map<string, Wall>();
+  for (const w of plan.walls) wallById.set(w.id, w);
+
+  for (const col of plan.columns ?? []) {
+    // 1. Must sit on at least one wall centerline
+    let onAnyWall = false;
+    for (const w of plan.walls) {
+      const dist = pointToSegmentDist(col.x, col.y, w.x1, w.y1, w.x2, w.y2);
+      if (dist <= w.thickness / 2 + 0.08) {
+        onAnyWall = true;
+        break;
+      }
+    }
+    if (!onAnyWall) {
+      violations.push({
+        fixtureId: col.id,
+        reason: `Structural column "${col.id}" at (${col.x}, ${col.y}) floats off wall centerlines; align columns where walls meet.`,
+      });
+    }
+
+    // 2. Must not sit inside any door/window/passage opening along a host wall
+    const halfSpan = Math.max(col.width, col.depth) / 2;
+    for (const op of plan.openings) {
+      const w = wallById.get(op.wallId);
+      if (!w) continue;
+      const dx = w.x2 - w.x1;
+      const dy = w.y2 - w.y1;
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-6) continue;
+      const ux = dx / len;
+      const uy = dy / len;
+      const nx = -uy;
+      const ny = ux;
+      const rx = col.x - w.x1;
+      const ry = col.y - w.y1;
+      const perp = Math.abs(rx * nx + ry * ny);
+      if (perp > w.thickness / 2 + halfSpan + 0.02) continue;
+
+      const along = rx * ux + ry * uy;
+      const cStart = along - halfSpan;
+      const cEnd = along + halfSpan;
+      if (cStart < op.offset + op.width - 0.03 && cEnd > op.offset + 0.03) {
+        violations.push({
+          fixtureId: col.id,
+          reason: `Structural column "${col.id}" sits inside ${op.kind} opening "${op.id}" on wall "${w.id}".`,
+        });
+      }
+    }
+
+    // 3. Must not block door swing arc
+    const colBox = shrinkBox(
+      {
+        minX: col.x - col.width / 2,
+        minY: col.y - col.depth / 2,
+        maxX: col.x + col.width / 2,
+        maxY: col.y + col.depth / 2,
+      },
+      0.03
+    );
+    for (const d of doorBoxes) {
+      if (intersects(colBox, d.box)) {
+        violations.push({
+          fixtureId: col.id,
+          reason: `Structural column "${col.id}" blocks door swing "${d.openingId}".`,
+        });
+      }
+    }
+  }
+
+  return violations;
+}
+
+function checkRoomsAndCirculation(plan: Floorplan): SpatialViolation[] {
+  const violations: SpatialViolation[] = [];
+
+  // Duplicate room names on same floor
+  const seenNames = new Set<string>();
+  for (const r of plan.rooms) {
+    const key = r.name.trim().toUpperCase();
+    if (seenNames.has(key)) {
+      violations.push({
+        fixtureId: r.id,
+        reason: `Duplicate room name "${r.name}" on the same floor; give every room a unique name.`,
+      });
+    } else {
+      seenNames.add(key);
+    }
+  }
+
+  // Bedroom doors should not open directly into a kitchen
+  const wallById = new Map<string, Wall>();
+  for (const w of plan.walls) wallById.set(w.id, w);
+
+  for (const op of plan.openings) {
+    if (op.kind !== "door") continue;
+    const w = wallById.get(op.wallId);
+    if (!w) continue;
+    const dx = w.x2 - w.x1;
+    const dy = w.y2 - w.y1;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-6) continue;
+    const ux = dx / len;
+    const uy = dy / len;
+    const nx = -uy;
+    const ny = ux;
+    const midT = op.offset + op.width / 2;
+    const mx = w.x1 + ux * midT;
+    const my = w.y1 + uy * midT;
+
+    const rA = roomAtPoint(plan.rooms, mx + nx * 0.35, my + ny * 0.35);
+    const rB = roomAtPoint(plan.rooms, mx - nx * 0.35, my - ny * 0.35);
+    if (rA && rB) {
+      const aBed = /\bBED/i.test(rA.name);
+      const bBed = /\bBED/i.test(rB.name);
+      const aKit = /\bKITCHEN\b/i.test(rA.name) && !/\bLIVING\b/i.test(rA.name);
+      const bKit = /\bKITCHEN\b/i.test(rB.name) && !/\bLIVING\b/i.test(rB.name);
+      if ((aBed && bKit) || (bBed && aKit)) {
+        violations.push({
+          fixtureId: op.id,
+          reason: `Door "${op.id}" connects a bedroom directly to a kitchen; route bedroom doors onto a hallway or living zone.`,
+        });
+      }
+    }
+  }
+
+  return violations;
+}
+
+export function checkFloorBuildability(plan: Floorplan): SpatialViolation[] {
+  const { wallBoxes, doorBoxes, colBoxes } = buildObstacleBoxes(plan);
+  const violations: SpatialViolation[] = [
+    ...checkColumnAlignmentAndOpenings(plan, doorBoxes),
+    ...checkRoomsAndCirculation(plan),
+  ];
+
+  const fixtures = plan.fixtures ?? [];
   const accepted: Fixture[] = [];
 
   for (const f of fixtures) {
@@ -166,6 +366,8 @@ export function checkFloorCollisions(plan: Floorplan): SpatialViolation[] {
 
   return violations;
 }
+
+export const checkFloorCollisions = checkFloorBuildability;
 
 export function sanitizeCollidingFixtures(floor: FloorLevel): {
   floor: FloorLevel;

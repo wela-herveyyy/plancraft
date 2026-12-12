@@ -90,10 +90,39 @@ function scaleFloor(floor: FloorLevel, sx: number, sy: number): FloorLevel {
 function makeUpperFloorFromBase(base: FloorLevel, floorNum: number): FloorLevel {
   const w = base.width;
   const h = base.height;
-  const midX = Number((w * 0.48).toFixed(2));
-  const splitY = Number((h * 0.5).toFixed(2));
-  const bathW = Number(Math.max(1.8, w * 0.22).toFixed(2));
   const p = `f${floorNum}`;
+
+  // Align interior partitions with Floor 1's grid axes when available so stacked columns sit on walls
+  const xAxes = base.grid?.xAxes?.slice().sort((a, b) => a.pos - b.pos) ?? [];
+  const yAxes = base.grid?.yAxes?.slice().sort((a, b) => a.pos - b.pos) ?? [];
+  const has4x4 = xAxes.length >= 4 && yAxes.length >= 4;
+
+  const xB = has4x4 ? xAxes[1].pos : Number((w * 0.42).toFixed(2));
+  const xC = has4x4 ? xAxes[2].pos : Number((w * 0.6).toFixed(2));
+  const y2 = has4x4 ? yAxes[1].pos : Number((h * 0.5).toFixed(2));
+  const y3 = has4x4 ? yAxes[2].pos : Number((h * 0.66).toFixed(2));
+
+  const grid: GridSystem = has4x4 && base.grid
+    ? structuredClone(base.grid)
+    : {
+        xAxes: [
+          { label: "A", pos: 0.1 },
+          { label: "B", pos: xB },
+          { label: "C", pos: xC },
+          { label: "D", pos: Number((w - 0.1).toFixed(2)) },
+        ],
+        yAxes: [
+          { label: "1", pos: 0.1 },
+          { label: "2", pos: y2 },
+          { label: "3", pos: y3 },
+          { label: "4", pos: Number((h - 0.1).toFixed(2)) },
+        ],
+      };
+
+  const struct = buildGridColumnsAndBeams(grid, 0.3);
+
+  const stairsY = Number(Math.max(1.15, Math.min(y3 - 2.7, 1.2)).toFixed(2));
+  const stairsH = Number(Math.min(2.6, y3 - stairsY - 0.35).toFixed(2));
 
   return {
     id: `floor-${floorNum}`,
@@ -106,42 +135,45 @@ function makeUpperFloorFromBase(base: FloorLevel, floorNum: number): FloorLevel 
     unit: "m",
     width: w,
     height: h,
-    grid: base.grid ? structuredClone(base.grid) : undefined,
-    columns: base.columns ? structuredClone(base.columns) : [],
-    beams: base.beams ? structuredClone(base.beams) : [],
+    grid,
+    columns: struct.columns,
+    beams: struct.beams,
     walls: [
       { id: `${p}-south`, x1: 0, y1: 0.1, x2: w, y2: 0.1, thickness: 0.2, kind: "exterior" },
       { id: `${p}-north`, x1: 0, y1: h - 0.1, x2: w, y2: h - 0.1, thickness: 0.2, kind: "exterior" },
       { id: `${p}-west`, x1: 0.1, y1: 0.2, x2: 0.1, y2: h - 0.2, thickness: 0.2, kind: "exterior" },
       { id: `${p}-east`, x1: w - 0.1, y1: 0.2, x2: w - 0.1, y2: h - 0.2, thickness: 0.2, kind: "exterior" },
-      { id: `${p}-spine`, x1: midX, y1: 0.2, x2: midX, y2: h - 0.2, thickness: 0.12, kind: "interior" },
-      { id: `${p}-left-div`, x1: 0.2, y1: splitY, x2: midX - 0.06, y2: splitY, thickness: 0.12, kind: "interior" },
-      { id: `${p}-right-div`, x1: midX + 0.06, y1: splitY, x2: w - 0.2, y2: splitY, thickness: 0.12, kind: "interior" },
-      { id: `${p}-cr-div`, x1: w - 0.2 - bathW, y1: splitY + 0.06, x2: w - 0.2 - bathW, y2: h - 0.2, thickness: 0.12, kind: "interior" },
+      { id: `${p}-hall-w`, x1: xB, y1: 0.2, x2: xB, y2: h - 0.2, thickness: 0.12, kind: "interior" },
+      { id: `${p}-hall-e`, x1: xC, y1: 0.2, x2: xC, y2: h - 0.2, thickness: 0.12, kind: "interior" },
+      { id: `${p}-left-div`, x1: 0.2, y1: y2, x2: xB - 0.06, y2: y2, thickness: 0.12, kind: "interior" },
+      { id: `${p}-cr-s`, x1: xB + 0.06, y1: y3, x2: xC - 0.06, y2: y3, thickness: 0.12, kind: "interior" },
+      { id: `${p}-right-div`, x1: xC + 0.06, y1: y2, x2: w - 0.2, y2: y2, thickness: 0.12, kind: "interior" },
     ],
     openings: [
-      { id: `${p}-win-s1`, wallId: `${p}-south`, kind: "window", offset: 1.0, width: 1.8 },
-      { id: `${p}-win-s2`, wallId: `${p}-south`, kind: "window", offset: Number((midX + 1.0).toFixed(2)), width: 1.8 },
-      { id: `${p}-win-n1`, wallId: `${p}-north`, kind: "window", offset: 1.0, width: 1.8 },
-      { id: `${p}-win-n2`, wallId: `${p}-north`, kind: "window", offset: Number((midX + 0.6).toFixed(2)), width: 1.4 },
-      { id: `${p}-door-m`, wallId: `${p}-spine`, kind: "door", offset: Number((splitY - 1.2).toFixed(2)), width: 0.85, swing: "in-right" },
-      { id: `${p}-door-b2`, wallId: `${p}-spine`, kind: "door", offset: Number((splitY + 0.3).toFixed(2)), width: 0.85, swing: "in-right" },
-      { id: `${p}-door-b3`, wallId: `${p}-right-div`, kind: "door", offset: 0.4, width: 0.85, swing: "out-left" },
-      { id: `${p}-door-cr`, wallId: `${p}-cr-div`, kind: "door", offset: 0.4, width: 0.75, swing: "out-left" },
+      { id: `${p}-win-s1`, wallId: `${p}-south`, kind: "window", offset: 1.2, width: 1.8 },
+      { id: `${p}-win-s2`, wallId: `${p}-south`, kind: "window", offset: Number((xC + 1.0).toFixed(2)), width: 1.8 },
+      { id: `${p}-win-n1`, wallId: `${p}-north`, kind: "window", offset: 1.2, width: 1.8 },
+      { id: `${p}-win-n2`, wallId: `${p}-north`, kind: "window", offset: Number((xC + 1.0).toFixed(2)), width: 1.8 },
+      { id: `${p}-door-m`, wallId: `${p}-hall-w`, kind: "door", offset: 1.4, width: 0.85, swing: "in-left" },
+      { id: `${p}-door-b2`, wallId: `${p}-hall-w`, kind: "door", offset: Number((y3 + 0.35).toFixed(2)), width: 0.85, swing: "in-right" },
+      { id: `${p}-door-b3`, wallId: `${p}-hall-e`, kind: "door", offset: 1.4, width: 0.85, swing: "out-right" },
+      { id: `${p}-door-st`, wallId: `${p}-hall-e`, kind: "door", offset: Number((y3 + 0.35).toFixed(2)), width: 0.85, swing: "out-left" },
+      { id: `${p}-door-cr`, wallId: `${p}-cr-s`, kind: "door", offset: 0.45, width: 0.75, swing: "in-left" },
     ],
     rooms: [
-      { id: `${p}-master`, name: "MASTER BEDROOM", x: 0.2, y: 0.2, width: Number((midX - 0.26).toFixed(2)), height: Number((splitY - 0.26).toFixed(2)) },
-      { id: `${p}-bed2`, name: "BEDROOM 2", x: 0.2, y: Number((splitY + 0.06).toFixed(2)), width: Number((midX - 0.26).toFixed(2)), height: Number((h - splitY - 0.26).toFixed(2)) },
-      { id: `${p}-bed3`, name: "BEDROOM 3", x: Number((midX + 0.06).toFixed(2)), y: 0.2, width: Number((w - midX - 0.26).toFixed(2)), height: Number((splitY - 0.26).toFixed(2)) },
-      { id: `${p}-hall`, name: "FAMILY HALL", x: Number((midX + 0.06).toFixed(2)), y: Number((splitY + 0.06).toFixed(2)), width: Number((w - midX - bathW - 0.32).toFixed(2)), height: Number((h - splitY - 0.26).toFixed(2)) },
-      { id: `${p}-cr`, name: "COMMON CR", x: Number((w - 0.14 - bathW).toFixed(2)), y: Number((splitY + 0.06).toFixed(2)), width: Number((bathW - 0.06).toFixed(2)), height: Number((h - splitY - 0.26).toFixed(2)) },
+      { id: `${p}-master`, name: "MASTER BEDROOM", x: 0.2, y: 0.2, width: Number((xB - 0.26).toFixed(2)), height: Number((y2 - 0.26).toFixed(2)) },
+      { id: `${p}-bed2`, name: "BEDROOM 2", x: 0.2, y: Number((y2 + 0.06).toFixed(2)), width: Number((xB - 0.26).toFixed(2)), height: Number((h - y2 - 0.26).toFixed(2)) },
+      { id: `${p}-hall`, name: "FAMILY HALL", x: Number((xB + 0.06).toFixed(2)), y: 0.2, width: Number((xC - xB - 0.12).toFixed(2)), height: Number((y3 - 0.26).toFixed(2)) },
+      { id: `${p}-cr`, name: "COMMON CR", x: Number((xB + 0.06).toFixed(2)), y: Number((y3 + 0.06).toFixed(2)), width: Number((xC - xB - 0.12).toFixed(2)), height: Number((h - y3 - 0.26).toFixed(2)) },
+      { id: `${p}-bed3`, name: "BEDROOM 3", x: Number((xC + 0.06).toFixed(2)), y: 0.2, width: Number((w - xC - 0.26).toFixed(2)), height: Number((y2 - 0.26).toFixed(2)) },
+      { id: `${p}-study`, name: "STUDY / LOUNGE", x: Number((xC + 0.06).toFixed(2)), y: Number((y2 + 0.06).toFixed(2)), width: Number((w - xC - 0.26).toFixed(2)), height: Number((h - y2 - 0.26).toFixed(2)) },
     ],
     fixtures: [
       { id: `${p}-fx-m`, kind: "bed", x: 0.6, y: 0.5, width: 1.8, height: 2.0 },
       { id: `${p}-fx-b2`, kind: "bed", x: 0.6, y: Number((h - 2.3).toFixed(2)), width: 1.6, height: 1.9 },
       { id: `${p}-fx-b3`, kind: "bed", x: Number((w - 2.2).toFixed(2)), y: 0.5, width: 1.6, height: 1.9 },
-      { id: `${p}-fx-st`, kind: "stairs", x: Number((midX + 0.25).toFixed(2)), y: Number((splitY + 0.3).toFixed(2)), width: 1.3, height: Number(Math.max(1.8, h - splitY - 0.8).toFixed(2)), label: "DN" },
-      { id: `${p}-fx-wc`, kind: "toilet", x: Number((w - 0.75).toFixed(2)), y: Number((h - 1.0).toFixed(2)), width: 0.48, height: 0.65 },
+      { id: `${p}-fx-st`, kind: "stairs", layout: "u-shaped", direction: "down", x: Number((xB + 0.2).toFixed(2)), y: stairsY, width: Number((xC - xB - 0.4).toFixed(2)), height: stairsH, label: "DN" },
+      { id: `${p}-fx-wc`, kind: "toilet", x: Number((xC - 0.72).toFixed(2)), y: Number((h - 0.95).toFixed(2)), width: 0.48, height: 0.65 },
     ],
   };
 }

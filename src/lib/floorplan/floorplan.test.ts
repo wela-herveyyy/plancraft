@@ -281,4 +281,42 @@ describe("spatial commonsense & buildability checks", () => {
     expect(snapped.beams?.[1]).toMatchObject({ x1: 0.1, y1: 0.1, x2: 0.1, y2: 7.9 });
     expect(checkFloorBuildability(snapped)).toEqual([]);
   });
+
+  it("flags a bathroom door opening into a kitchen and a fake 1-door hallway", () => {
+    const violations = checkFloorBuildability({
+      title: "Fake Hallway Layout",
+      unit: "m",
+      width: 11.0,
+      height: 8.0,
+      walls: [
+        { id: "w-s", x1: 0, y1: 0.1, x2: 11, y2: 0.1, thickness: 0.2, kind: "exterior" },
+        { id: "w-n", x1: 0, y1: 7.9, x2: 11, y2: 7.9, thickness: 0.2, kind: "exterior" },
+        { id: "w-w", x1: 0.1, y1: 0.2, x2: 0.1, y2: 7.8, thickness: 0.2, kind: "exterior" },
+        { id: "w-e", x1: 10.9, y1: 0.2, x2: 10.9, y2: 7.8, thickness: 0.2, kind: "exterior" },
+        { id: "w-mid-h", x1: 0.2, y1: 4.3, x2: 10.8, y2: 4.3, thickness: 0.12, kind: "interior" },
+        { id: "w-mid-v", x1: 6.2, y1: 0.2, x2: 6.2, y2: 7.8, thickness: 0.12, kind: "interior" },
+        { id: "w-bath-s", x1: 6.26, y1: 2.9, x2: 8.4, y2: 2.9, thickness: 0.12, kind: "interior" },
+        { id: "w-bath-e", x1: 8.4, y1: 2.9, x2: 8.4, y2: 4.24, thickness: 0.12, kind: "interior" },
+      ],
+      openings: [
+        { id: "door-entry", wallId: "w-s", kind: "door", offset: 4.5, width: 0.9, swing: "in-left" },
+        { id: "door-bed1", wallId: "w-mid-h", kind: "door", offset: 2.5, width: 0.85, swing: "in-left" },
+        { id: "door-bed2", wallId: "w-mid-h", kind: "door", offset: 8.6, width: 0.85, swing: "in-left" },
+        { id: "door-bath", wallId: "w-bath-s", kind: "door", offset: 0.6, width: 0.75, swing: "out-left" },
+      ],
+      rooms: [
+        { id: "r-living", name: "LIVING / DINING", x: 0.2, y: 0.2, width: 5.9, height: 4.0 },
+        { id: "r-bed1", name: "BEDROOM 1", x: 0.2, y: 4.36, width: 5.9, height: 3.44 },
+        { id: "r-bed2", name: "BEDROOM 2", x: 6.26, y: 4.36, width: 4.54, height: 3.44 },
+        { id: "r-bath", name: "BATHROOM", x: 6.26, y: 2.96, width: 2.08, height: 1.3 },
+        { id: "r-hall", name: "HALLWAY", x: 8.46, y: 2.96, width: 2.34, height: 1.3 },
+        { id: "r-kitchen", name: "KITCHEN", x: 6.26, y: 0.2, width: 4.54, height: 2.64 },
+      ],
+      fixtures: [],
+    });
+
+    const reasons = violations.map((v) => v.reason);
+    expect(reasons.some((r) => /bathroom directly to a kitchen/i.test(r))).toBe(true);
+    expect(reasons.some((r) => /only serves 1 door\(s\)/i.test(r))).toBe(true);
+  });
 });

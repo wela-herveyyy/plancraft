@@ -308,9 +308,18 @@ function checkRoomsAndCirculation(plan: Floorplan): SpatialViolation[] {
     }
   }
 
-  // Bedroom doors should not open directly into a kitchen
+  // Bedroom and bathroom doors should not open directly into a kitchen,
+  // and hallways/corridors must serve at least 2 doors.
   const wallById = new Map<string, Wall>();
   for (const w of plan.walls) wallById.set(w.id, w);
+
+  const isHallway = (name: string) => /\b(HALLWAY|CORRIDOR)\b/i.test(name);
+  const isBath = (name: string) =>
+    /\b(BATH|BATHROOM|CR|T&B|WC|TOILET|RESTROOM)\b/i.test(name);
+  const isDedicatedKitchen = (name: string) =>
+    /\bKITCHEN\b/i.test(name) && !/\bLIVING\b/i.test(name);
+
+  const hallDoorCount = new Map<string, number>();
 
   for (const op of plan.openings) {
     if (op.kind !== "door") continue;
@@ -330,17 +339,42 @@ function checkRoomsAndCirculation(plan: Floorplan): SpatialViolation[] {
 
     const rA = roomAtPoint(plan.rooms, mx + nx * 0.35, my + ny * 0.35);
     const rB = roomAtPoint(plan.rooms, mx - nx * 0.35, my - ny * 0.35);
+
+    if (rA && isHallway(rA.name)) {
+      hallDoorCount.set(rA.id, (hallDoorCount.get(rA.id) ?? 0) + 1);
+    }
+    if (rB && isHallway(rB.name) && rB.id !== rA?.id) {
+      hallDoorCount.set(rB.id, (hallDoorCount.get(rB.id) ?? 0) + 1);
+    }
+
     if (rA && rB) {
       const aBed = /\bBED/i.test(rA.name);
       const bBed = /\bBED/i.test(rB.name);
-      const aKit = /\bKITCHEN\b/i.test(rA.name) && !/\bLIVING\b/i.test(rA.name);
-      const bKit = /\bKITCHEN\b/i.test(rB.name) && !/\bLIVING\b/i.test(rB.name);
+      const aKit = isDedicatedKitchen(rA.name);
+      const bKit = isDedicatedKitchen(rB.name);
       if ((aBed && bKit) || (bBed && aKit)) {
         violations.push({
           fixtureId: op.id,
           reason: `Door "${op.id}" connects a bedroom directly to a kitchen; route bedroom doors onto a hallway or living zone.`,
         });
       }
+      if ((isBath(rA.name) && bKit) || (isBath(rB.name) && aKit)) {
+        violations.push({
+          fixtureId: op.id,
+          reason: `Door "${op.id}" connects a bathroom directly to a kitchen; route bathroom doors onto a hallway or living zone.`,
+        });
+      }
+    }
+  }
+
+  for (const r of plan.rooms) {
+    if (!isHallway(r.name)) continue;
+    const count = hallDoorCount.get(r.id) ?? 0;
+    if (count < 2) {
+      violations.push({
+        fixtureId: r.id,
+        reason: `Room "${r.name}" only serves ${count} door(s); a real hallway must connect at least 2 doors (e.g. bedrooms and bathroom) as a central circulation spine, not a dead-end alcove.`,
+      });
     }
   }
 

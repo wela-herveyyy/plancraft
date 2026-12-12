@@ -70,7 +70,8 @@ SPATIAL & STRUCTURAL COMMONSENSE RULES (ENFORCED SERVER-SIDE):
    - Always use layout: "u-shaped" (width >= 1.60m, height >= 2.60m) for 3.0m storeys unless a straight >= 3.50m run fits, and leave >= 0.85m clear bottom landing in front of the stair foot (never swing an entry or bedroom door into the stairs).
 3. CIRCULATION & LABELS:
    - Every room on a floor MUST have a unique name (e.g., BEDROOM 1, BEDROOM 2, BEDROOM 3 — never duplicate room names).
-   - Bedroom doors must open onto a hallway, foyer, or living zone — NEVER directly into a dedicated kitchen.
+   - Bedroom and bathroom/CR doors must open onto a central hallway, foyer, or living zone — NEVER directly into a dedicated kitchen.
+   - Any HALLWAY / CORRIDOR must be a real central circulation spine serving at least 2 doors (connecting bedrooms/bathroom to the living/entry zone) — NEVER a fake dead-end box carved above a kitchen.
 4. FURNITURE & FIXTURE CLEARANCE:
    - Place every fixture strictly inside its room's interior bounds ([room.x + 0.04, room.x + room.width - 0.04]).
    - Account for drawn chairs around dining tables (+0.40 m top & bottom) and desks (+0.45 m bottom).

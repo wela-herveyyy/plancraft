@@ -157,6 +157,68 @@ function isFiniteNum(n: unknown): n is number {
   return typeof n === "number" && Number.isFinite(n);
 }
 
+function toPositiveNumber(v: unknown): number | null {
+  if (typeof v === "number") {
+    return Number.isFinite(v) && v > 0 ? v : null;
+  }
+  if (typeof v === "string") {
+    const cleaned = v.trim().replace(/\s*(?:meters?|m)\s*$/i, "");
+    if (!cleaned) return null;
+    const n = Number(cleaned);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+  return null;
+}
+
+function inferDimensionsFromGeometry(raw: Record<string, unknown>): {
+  width: number | null;
+  height: number | null;
+} {
+  let maxX = 0;
+  let maxY = 0;
+
+  if (Array.isArray(raw.walls)) {
+    for (const item of raw.walls) {
+      if (!item || typeof item !== "object") continue;
+      const w = item as Record<string, unknown>;
+      if (
+        !isFiniteNum(w.x1) ||
+        !isFiniteNum(w.y1) ||
+        !isFiniteNum(w.x2) ||
+        !isFiniteNum(w.y2)
+      ) {
+        continue;
+      }
+      const thick = isFinitePositive(w.thickness) ? w.thickness : 0.2;
+      const xPad = Math.abs(w.x1 - w.x2) < 0.05 ? thick / 2 : 0;
+      const yPad = Math.abs(w.y1 - w.y2) < 0.05 ? thick / 2 : 0;
+      maxX = Math.max(maxX, w.x1 + xPad, w.x2 + xPad);
+      maxY = Math.max(maxY, w.y1 + yPad, w.y2 + yPad);
+    }
+  }
+
+  if (Array.isArray(raw.rooms)) {
+    for (const item of raw.rooms) {
+      if (!item || typeof item !== "object") continue;
+      const r = item as Record<string, unknown>;
+      if (
+        isFiniteNum(r.x) &&
+        isFiniteNum(r.y) &&
+        isFinitePositive(r.width) &&
+        isFinitePositive(r.height)
+      ) {
+        maxX = Math.max(maxX, r.x + r.width);
+        maxY = Math.max(maxY, r.y + r.height);
+      }
+    }
+  }
+
+  return {
+    width: maxX > 0 ? Number(maxX.toFixed(2)) : null,
+    height: maxY > 0 ? Number(maxY.toFixed(2)) : null,
+  };
+}
+
 function parseGridAxes(raw: unknown): GridAxis[] | null {
   if (!Array.isArray(raw)) return null;
   const axes: GridAxis[] = [];
@@ -189,7 +251,16 @@ export function validateFloorplan(
   if (!rawTitle) {
     return { ok: false, error: "Floorplan title is required." };
   }
-  if (!isFinitePositive(raw.width) || !isFinitePositive(raw.height)) {
+  const explicitWidth = toPositiveNumber(raw.width);
+  const explicitHeight = toPositiveNumber(raw.height);
+  const inferred =
+    explicitWidth === null || explicitHeight === null
+      ? inferDimensionsFromGeometry(raw)
+      : { width: explicitWidth, height: explicitHeight };
+  const floorWidth = explicitWidth ?? inferred.width;
+  const floorHeight = explicitHeight ?? inferred.height;
+
+  if (!floorWidth || !floorHeight) {
     return { ok: false, error: "Floorplan width and height must be positive numbers." };
   }
   if (!Array.isArray(raw.walls) || raw.walls.length === 0) {
@@ -488,8 +559,8 @@ export function validateFloorplan(
     data: {
       title: rawTitle,
       unit: "m",
-      width: raw.width,
-      height: raw.height,
+      width: floorWidth,
+      height: floorHeight,
       walls,
       openings,
       rooms,
@@ -554,10 +625,29 @@ export function validateBuildingPlan(
     return { ok: false, error: "BuildingPlan must contain at least one floor." };
   }
 
+  const buildingWidth = toPositiveNumber(raw.width);
+  const buildingHeight = toPositiveNumber(raw.height);
+
   const seenIds = new Set<string>();
   const floors: FloorLevel[] = [];
   for (let i = 0; i < raw.floors.length; i++) {
-    const res = validateFloorLevel(raw.floors[i], i);
+    const rawFloor = raw.floors[i];
+    const floorInput =
+      rawFloor && typeof rawFloor === "object"
+        ? (() => {
+            const rf = rawFloor as Record<string, unknown>;
+            return {
+              ...rf,
+              ...(toPositiveNumber(rf.width) === null && buildingWidth !== null
+                ? { width: buildingWidth }
+                : {}),
+              ...(toPositiveNumber(rf.height) === null && buildingHeight !== null
+                ? { height: buildingHeight }
+                : {}),
+            };
+          })()
+        : rawFloor;
+    const res = validateFloorLevel(floorInput, i);
     if (!res.ok) {
       return { ok: false, error: `Floor ${i + 1}: ${res.error}` };
     }

@@ -17,6 +17,7 @@ export interface StudioProject {
   building: BuildingPlan | null;
   messages: StoredChatMessage[];
   dxfCached?: string;
+  activeJobId?: string;
 }
 
 export interface ProjectStore {
@@ -148,6 +149,9 @@ export function loadProjectStore(): ProjectStore {
           typeof p.dxfCached === "string"
             ? p.dxfCached
             : cacheDxfForBuilding(building),
+        ...(typeof p.activeJobId === "string" && p.activeJobId
+          ? { activeJobId: p.activeJobId }
+          : {}),
       });
     }
 

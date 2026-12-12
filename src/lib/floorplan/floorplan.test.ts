@@ -24,6 +24,7 @@ import {
   loadProjectStore,
   saveProjectStore,
 } from "../projects";
+import { getChatJob, startChatJob } from "../chat-jobs";
 
 describe("multi-floor BuildingPlan schema & preservation merge", () => {
   it("validates all building presets including the 2-storey house", () => {
@@ -381,6 +382,76 @@ describe("project store persistence & quota fallback", () => {
         delete g.window;
       } else {
         g.window = prevWindow;
+      }
+    }
+  });
+});
+
+describe("resilient dimensions & server background chat jobs", () => {
+  it("accepts string dimensions and infers omitted width/height from walls and rooms", () => {
+    const withStrings = validateBuildingPlan({
+      title: "String Dims",
+      unit: "m",
+      floors: [
+        {
+          id: "f1",
+          width: "11m",
+          height: "8",
+          walls: [
+            { id: "w-s", x1: 0, y1: 0.1, x2: 11, y2: 0.1, thickness: 0.2, kind: "exterior" },
+          ],
+          openings: [],
+          rooms: [{ id: "r1", name: "LIVING", x: 0.2, y: 0.2, width: 5, height: 4 }],
+        },
+      ],
+    });
+    expect(withStrings.ok).toBe(true);
+    if (withStrings.ok) {
+      expect(withStrings.data.floors[0].width).toBe(11);
+      expect(withStrings.data.floors[0].height).toBe(8);
+    }
+
+    const inferred = validateFloorplan({
+      title: "Inferred Floor",
+      walls: [
+        { id: "w-s", x1: 0, y1: 0.1, x2: 11, y2: 0.1, thickness: 0.2, kind: "exterior" },
+        { id: "w-e", x1: 10.9, y1: 0.2, x2: 10.9, y2: 7.8, thickness: 0.2, kind: "exterior" },
+        { id: "w-n", x1: 0, y1: 7.9, x2: 11, y2: 7.9, thickness: 0.2, kind: "exterior" },
+      ],
+      openings: [],
+      rooms: [{ id: "r1", name: "LIVING", x: 0.2, y: 0.2, width: 10.6, height: 7.6 }],
+    });
+    expect(inferred.ok).toBe(true);
+    if (inferred.ok) {
+      expect(inferred.data.width).toBe(11);
+      expect(inferred.data.height).toBe(8);
+    }
+  });
+
+  it("runs server background chat job and reports progress steps + result", async () => {
+    const prevKey = process.env.OPENAI_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    try {
+      const job = startChatJob({
+        message: "Design an 11m x 8m 2-bedroom apartment",
+        building: null,
+        activeFloorId: "floor-1",
+      });
+      expect(job.id.startsWith("job-")).toBe(true);
+      expect(job.steps.length).toBe(5);
+
+      let latest = getChatJob(job.id);
+      for (let i = 0; i < 20 && latest?.status === "running"; i++) {
+        await new Promise((r) => setTimeout(r, 15));
+        latest = getChatJob(job.id);
+      }
+
+      expect(latest?.status).toBe("done");
+      expect(latest?.steps.every((s) => s.status === "done")).toBe(true);
+      expect(latest?.result?.building?.floors.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      if (prevKey !== undefined) {
+        process.env.OPENAI_API_KEY = prevKey;
       }
     }
   });

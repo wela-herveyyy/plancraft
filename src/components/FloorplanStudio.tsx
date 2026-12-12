@@ -11,6 +11,7 @@ import {
   type WorkspaceMode,
 } from "@/components/FloorplanCanvas";
 import { compileBuildingPlan } from "@/lib/floorplan/geometry";
+import type { ChatJob } from "@/lib/chat-jobs";
 import type { BuildingPlan } from "@/lib/floorplan/schema";
 import {
   cacheDxfForBuilding,
@@ -110,6 +111,9 @@ export function FloorplanStudio({
   const [showProjectsMenu, setShowProjectsMenu] = useState(false);
   const [input, setInput] = useState("");
   const [isSending, setIsSending] = useState(false);
+  const [activeJob, setActiveJob] = useState<ChatJob | null>(null);
+  const [stepsExpanded, setStepsExpanded] = useState(true);
+  const [elapsedMs, setElapsedMs] = useState(0);
   const [isExporting, setIsExporting] = useState(false);
   const [hydrated, setHydrated] = useState(false);
 
@@ -119,6 +123,8 @@ export function FloorplanStudio({
   const projectsMenuRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const sendingStartRef = useRef<number>(0);
+  const handledJobsRef = useRef<Set<string>>(new Set());
   const didHydrateRef = useRef(false);
   const pendingAutoPromptRef = useRef("");
   const didAutoRunRef = useRef(false);
@@ -127,6 +133,8 @@ export function FloorplanStudio({
     () => projects.find((p) => p.id === activeProjectId) ?? projects[0],
     [projects, activeProjectId]
   );
+
+  const isGenerating = isSending || Boolean(activeProject?.activeJobId);
 
   const building = activeProject?.building ?? null;
   const messages = useMemo(
@@ -246,7 +254,193 @@ export function FloorplanStudio({
   // Auto-scroll chat thread on new messages or drafting state
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages.length, isSending]);
+  }, [messages.length, isGenerating, activeJob?.currentStage]);
+
+  // Live elapsed timer while a server generation job is running
+  useEffect(() => {
+    if (!isGenerating) {
+      setElapsedMs(0);
+      return;
+    }
+    const start = activeJob?.startedAt ?? (sendingStartRef.current || Date.now());
+    setElapsedMs(Math.max(0, Date.now() - start));
+    const tick = window.setInterval(() => {
+      setElapsedMs(Math.max(0, Date.now() - start));
+    }, 250);
+    return () => window.clearInterval(tick);
+  }, [isGenerating, activeJob?.startedAt]);
+
+  // Poll active server job (survives full browser page refreshes!)
+  useEffect(() => {
+    const jobId = activeProject?.activeJobId;
+    const targetProjectId = activeProject?.id;
+    if (!hydrated || !jobId || !targetProjectId) {
+      setActiveJob(null);
+      return;
+    }
+
+    let cancelled = false;
+    let timer: number | undefined;
+
+    async function poll() {
+      if (cancelled || !jobId || !targetProjectId) return;
+      try {
+        const res = await fetch(`/api/chat/jobs/${encodeURIComponent(jobId)}`, {
+          cache: "no-store",
+        });
+
+        if (res.status === 404) {
+          if (cancelled || handledJobsRef.current.has(jobId)) return;
+          handledJobsRef.current.add(jobId);
+          setActiveJob(null);
+          setProjects((prev) =>
+            prev.map((p) => {
+              if (p.id !== targetProjectId) return p;
+              const msgId = `a-${jobId}`;
+              const alreadyHas = p.messages.some((m) => m.id === msgId);
+              return {
+                ...p,
+                activeJobId: undefined,
+                updatedAt: Date.now(),
+                messages: alreadyHas
+                  ? p.messages
+                  : [
+                      ...p.messages,
+                      {
+                        id: msgId,
+                        role: "assistant" as const,
+                        text: "Drafting job is no longer active on the server. Please send your request again.",
+                      },
+                    ],
+              };
+            })
+          );
+          return;
+        }
+
+        if (!res.ok) {
+          if (!cancelled) timer = window.setTimeout(poll, 1000);
+          return;
+        }
+
+        const data = (await res.json()) as { job?: ChatJob };
+        const job = data.job;
+        if (!job || cancelled) return;
+
+        if (job.status === "running") {
+          setActiveJob(job);
+          timer = window.setTimeout(poll, 750);
+          return;
+        }
+
+        if (handledJobsRef.current.has(jobId)) return;
+        handledJobsRef.current.add(jobId);
+        setActiveJob(null);
+
+        if (job.status === "done" && job.result) {
+          const resData = job.result;
+          const nextBuilding = resData.building;
+          if (nextBuilding && targetProjectId === activeProjectId) {
+            commitBuilding(nextBuilding);
+            if (resData.action === "add_floor" || building === null) {
+              setActiveFloorId("all");
+            }
+            const f0 = nextBuilding.floors[0];
+            if (!selectedRoom && f0?.rooms[0]) {
+              setSelectedRoom({
+                floorId: f0.id,
+                levelName: f0.levelName,
+                room: f0.rooms[0],
+              });
+            }
+          }
+
+          setProjects((prev) =>
+            prev.map((p) => {
+              if (p.id !== targetProjectId) return p;
+              const msgId = `a-${job.id}`;
+              const alreadyHas = p.messages.some((m) => m.id === msgId);
+              const nextCloned = nextBuilding ? structuredClone(nextBuilding) : null;
+              return {
+                ...p,
+                activeJobId: undefined,
+                updatedAt: Date.now(),
+                ...(nextCloned && targetProjectId !== activeProjectId
+                  ? {
+                      name:
+                        p.name === "Untitled Floorplan" || p.building === null
+                          ? nextCloned.title
+                          : p.name,
+                      building: nextCloned,
+                      dxfCached: cacheDxfForBuilding(nextCloned),
+                    }
+                  : {}),
+                messages: alreadyHas
+                  ? p.messages
+                  : [
+                      ...p.messages,
+                      {
+                        id: msgId,
+                        role: "assistant" as const,
+                        text:
+                          resData.reply ||
+                          (nextBuilding
+                            ? "Built floorplan."
+                            : "Unable to update floorplan."),
+                        mode: resData.mode,
+                        ...(nextBuilding ? { snapshot: nextBuilding } : {}),
+                      },
+                    ],
+              };
+            })
+          );
+          return;
+        }
+
+        setProjects((prev) =>
+          prev.map((p) => {
+            if (p.id !== targetProjectId) return p;
+            const msgId = `a-${job.id}`;
+            const alreadyHas = p.messages.some((m) => m.id === msgId);
+            return {
+              ...p,
+              activeJobId: undefined,
+              updatedAt: Date.now(),
+              messages: alreadyHas
+                ? p.messages
+                : [
+                    ...p.messages,
+                    {
+                      id: msgId,
+                      role: "assistant" as const,
+                      text:
+                        job.status === "cancelled"
+                          ? "Generation stopped."
+                          : job.error ?? "Floorplan generation failed.",
+                    },
+                  ],
+            };
+          })
+        );
+      } catch {
+        if (!cancelled) timer = window.setTimeout(poll, 1000);
+      }
+    }
+
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [
+    hydrated,
+    activeProject?.id,
+    activeProject?.activeJobId,
+    activeProjectId,
+    building,
+    commitBuilding,
+    selectedRoom,
+  ]);
 
   // Close Projects popover on outside click or Escape
   useEffect(() => {
@@ -298,7 +492,7 @@ export function FloorplanStudio({
   const sendMessage = useCallback(
     async (text: string) => {
       const trimmed = text.trim();
-      if (!trimmed || isSending) return;
+      if (!trimmed || isGenerating) return;
 
       const userMsg: StoredChatMessage = {
         id: `u-${Date.now()}`,
@@ -311,13 +505,14 @@ export function FloorplanStudio({
         messages: [...p.messages, userMsg],
       }));
       setInput("");
+      sendingStartRef.current = Date.now();
       setIsSending(true);
 
       const controller = new AbortController();
       abortRef.current = controller;
 
       try {
-        const res = await fetch("/api/chat", {
+        const res = await fetch("/api/chat/jobs", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           signal: controller.signal,
@@ -328,14 +523,11 @@ export function FloorplanStudio({
           }),
         });
         const data = (await res.json()) as {
-          reply?: string;
-          building?: BuildingPlan;
-          action?: string;
-          mode?: "openai" | "local";
+          job?: ChatJob;
           error?: string;
         };
 
-        if (!res.ok || !data.building) {
+        if (!res.ok || !data.job) {
           updateActiveProject((p) => ({
             ...p,
             updatedAt: Date.now(),
@@ -344,38 +536,20 @@ export function FloorplanStudio({
               {
                 id: `a-${Date.now()}`,
                 role: "assistant",
-                text: data.error ?? "Unable to update floorplan.",
+                text: data.error ?? "Unable to start floorplan generation.",
               },
             ],
           }));
           return;
         }
 
-        commitBuilding(data.building);
-        if (data.action === "add_floor" || building === null) {
-          setActiveFloorId("all");
-        }
-        const f0 = data.building.floors[0];
-        if (!selectedRoom && f0?.rooms[0]) {
-          setSelectedRoom({
-            floorId: f0.id,
-            levelName: f0.levelName,
-            room: f0.rooms[0],
-          });
-        }
+        const startedJob = data.job;
+        setActiveJob(startedJob);
+        setStepsExpanded(true);
         updateActiveProject((p) => ({
           ...p,
+          activeJobId: startedJob.id,
           updatedAt: Date.now(),
-          messages: [
-            ...p.messages,
-            {
-              id: `a-${Date.now()}`,
-              role: "assistant",
-              text: data.reply ?? "Built floorplan.",
-              mode: data.mode,
-              snapshot: data.building,
-            },
-          ],
         }));
       } catch (err) {
         const isAbort = err instanceof Error && err.name === "AbortError";
@@ -389,7 +563,7 @@ export function FloorplanStudio({
               role: "assistant",
               text: isAbort
                 ? "Generation stopped."
-                : "Network error while contacting /api/chat.",
+                : "Network error while contacting /api/chat/jobs.",
             },
           ],
         }));
@@ -398,14 +572,7 @@ export function FloorplanStudio({
         setIsSending(false);
       }
     },
-    [
-      isSending,
-      updateActiveProject,
-      building,
-      activeFloorId,
-      commitBuilding,
-      selectedRoom,
-    ]
+    [isGenerating, updateActiveProject, building, activeFloorId]
   );
 
   // Auto-build once if launched from Landing Page with ?prompt= or ?preset=
@@ -598,6 +765,33 @@ export function FloorplanStudio({
 
   function handleCancelGeneration() {
     abortRef.current?.abort();
+    const jobId = activeProject?.activeJobId;
+    if (jobId) {
+      handledJobsRef.current.add(jobId);
+      setActiveJob(null);
+      updateActiveProject((p) => {
+        const msgId = `a-${jobId}`;
+        const alreadyHas = p.messages.some((m) => m.id === msgId);
+        return {
+          ...p,
+          activeJobId: undefined,
+          updatedAt: Date.now(),
+          messages: alreadyHas
+            ? p.messages
+            : [
+                ...p.messages,
+                {
+                  id: msgId,
+                  role: "assistant",
+                  text: "Generation stopped.",
+                },
+              ],
+        };
+      });
+      void fetch(`/api/chat/jobs/${encodeURIComponent(jobId)}`, {
+        method: "DELETE",
+      }).catch(() => null);
+    }
   }
 
   function handleFormSubmit(e: React.FormEvent<HTMLFormElement>) {
@@ -890,7 +1084,7 @@ export function FloorplanStudio({
                     <button
                       key={preset.id}
                       type="button"
-                      disabled={isSending}
+                      disabled={isGenerating}
                       onClick={() => void sendMessage(preset.prompt)}
                       className="w-full rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] p-2.5 text-left transition-all duration-150 hover:border-[var(--pc-primary)] hover:shadow-xs disabled:opacity-50"
                     >
@@ -985,7 +1179,7 @@ export function FloorplanStudio({
                             </button>
                             <button
                               type="button"
-                              disabled={isSending}
+                              disabled={isGenerating}
                               onClick={() =>
                                 void sendMessage("Add a 2nd floor with 3 bedrooms")
                               }
@@ -1012,18 +1206,90 @@ export function FloorplanStudio({
               );
             })}
 
-            {isSending && (
-              <div className="animate-surface-enter flex items-center justify-between gap-2 rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] px-3 py-2.5 text-xs">
-                <span className="font-medium text-[var(--pc-on-surface-variant)]">
-                  Drafting blueprint changes…
-                </span>
-                <button
-                  type="button"
-                  onClick={handleCancelGeneration}
-                  className="rounded border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-2.5 py-1 font-semibold text-[#dc2626] hover:bg-[var(--pc-surface-high)]"
-                >
-                  Stop
-                </button>
+            {isGenerating && (
+              <div className="animate-surface-enter flex items-start gap-2.5">
+                <div className="mt-0.5 flex h-7 w-7 shrink-0 animate-pulse items-center justify-center rounded-full bg-[#0037b0] text-[11px] font-bold text-white shadow-xs">
+                  AI
+                </div>
+                <div className="relative min-w-0 flex-1 overflow-hidden rounded-xl border border-[#0ea5e9]/45 bg-[var(--pc-surface-low)] p-3 shadow-xs">
+                  <div className="animate-draft-scan pointer-events-none absolute inset-x-0 top-0 h-0.5 w-1/2 bg-gradient-to-r from-transparent via-[#0ea5e9] to-transparent" />
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span
+                        className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-[#0ea5e9] border-t-transparent"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate text-xs font-semibold text-[var(--pc-on-surface)]">
+                        {activeJob?.currentStage ?? "Connecting to drafting server..."}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span className="font-mono-tabular rounded bg-[var(--pc-surface-lowest)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--pc-on-surface-variant)]">
+                        {(elapsedMs / 1000).toFixed(1)}s
+                      </span>
+                      {activeJob && activeJob.steps.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setStepsExpanded((v) => !v)}
+                          className="rounded border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-2 py-0.5 text-[11px] font-medium text-[var(--pc-on-surface-variant)] hover:text-[var(--pc-on-surface)]"
+                        >
+                          {stepsExpanded ? "Hide" : "Steps"}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleCancelGeneration}
+                        className="rounded border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-2 py-0.5 text-[11px] font-semibold text-[#dc2626] hover:bg-[var(--pc-surface-high)]"
+                      >
+                        Stop
+                      </button>
+                    </div>
+                  </div>
+
+                  {stepsExpanded && activeJob && activeJob.steps.length > 0 && (
+                    <ol className="mt-2.5 space-y-1.5 border-t border-[var(--pc-outline-variant)] pt-2.5">
+                      {activeJob.steps.map((step) => (
+                        <li key={step.id} className="flex items-start gap-2 text-xs">
+                          <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center">
+                            {step.status === "done" ? (
+                              <span className="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-emerald-600 text-[9px] font-bold text-white">
+                                ✓
+                              </span>
+                            ) : step.status === "active" ? (
+                              <span className="h-3 w-3 animate-spin rounded-full border-2 border-[#0ea5e9] border-t-transparent" />
+                            ) : step.status === "error" ? (
+                              <span className="h-2.5 w-2.5 rounded-full bg-[#dc2626]" />
+                            ) : (
+                              <span className="h-2 w-2 rounded-full bg-[var(--pc-outline-variant)]" />
+                            )}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <p
+                              className={`leading-snug ${
+                                step.status === "active"
+                                  ? "font-semibold text-[var(--pc-on-surface)]"
+                                  : step.status === "done"
+                                    ? "text-[var(--pc-on-surface-variant)]"
+                                    : "text-[var(--pc-on-surface-variant)] opacity-60"
+                              }`}
+                            >
+                              {step.label}
+                            </p>
+                            {step.status === "active" && step.detail && (
+                              <p className="mt-0.5 text-[11px] text-[var(--pc-on-surface-variant)]">
+                                {step.detail}
+                              </p>
+                            )}
+                          </div>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+
+                  <p className="mt-2 text-[10px] text-[var(--pc-on-surface-variant)]">
+                    Running on server — safe to refresh and resume progress.
+                  </p>
+                </div>
               </div>
             )}
 
@@ -1038,7 +1304,7 @@ export function FloorplanStudio({
                   <button
                     key={prompt}
                     type="button"
-                    disabled={isSending}
+                    disabled={isGenerating}
                     onClick={() => void sendMessage(prompt)}
                     className="rounded-full border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] px-2.5 py-1 text-xs font-semibold text-[var(--pc-on-surface)] transition-colors hover:border-[var(--pc-primary)] disabled:opacity-50"
                   >
@@ -1076,10 +1342,10 @@ export function FloorplanStudio({
                 </span>
                 <button
                   type="submit"
-                  disabled={isSending || !input.trim()}
+                  disabled={isGenerating || !input.trim()}
                   className="inline-flex items-center gap-1 rounded-lg bg-[#1d4ed8] px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
                 >
-                  <span>{isSending ? "Drafting…" : "Generate ↑"}</span>
+                  <span>{isGenerating ? "Drafting…" : "Generate ↑"}</span>
                 </button>
               </div>
             </form>
@@ -1150,7 +1416,7 @@ export function FloorplanStudio({
                     <button
                       key={preset.id}
                       type="button"
-                      disabled={isSending}
+                      disabled={isGenerating}
                       onClick={() => {
                         setMobileTab("chat");
                         void sendMessage(preset.prompt);
@@ -1181,16 +1447,16 @@ export function FloorplanStudio({
           )}
 
           {/* Live Drafting Scan Overlay while AI generates */}
-          {isSending && (
-            <div className="animate-surface-enter pointer-events-none absolute inset-x-0 top-14 z-20 mx-auto flex max-w-sm items-center justify-between gap-3 overflow-hidden rounded-full border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-4 py-2 shadow-md">
+          {isGenerating && (
+            <div className="animate-surface-enter pointer-events-none absolute inset-x-0 top-14 z-20 mx-auto flex max-w-md items-center justify-between gap-3 overflow-hidden rounded-full border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-4 py-2 shadow-md">
               <div className="animate-draft-scan pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-[#0ea5e9]/15 to-transparent" />
-              <span className="font-mono-tabular relative text-xs font-semibold text-[var(--pc-on-surface)]">
-                AI is drafting CAD geometry…
+              <span className="font-mono-tabular relative truncate text-xs font-semibold text-[var(--pc-on-surface)]">
+                {activeJob?.currentStage ?? "AI is drafting CAD geometry…"}
               </span>
               <button
                 type="button"
                 onClick={handleCancelGeneration}
-                className="pointer-events-auto relative rounded-full bg-[#fef2f2] px-2.5 py-0.5 text-[11px] font-semibold text-[#dc2626]"
+                className="pointer-events-auto relative shrink-0 rounded-full bg-[#fef2f2] px-2.5 py-0.5 text-[11px] font-semibold text-[#dc2626]"
               >
                 Stop
               </button>

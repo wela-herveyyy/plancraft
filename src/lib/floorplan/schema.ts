@@ -462,9 +462,18 @@ export function validateFloorLevel(
   input: unknown,
   fallbackIndex = 0
 ): { ok: true; data: FloorLevel } | { ok: false; error: string } {
-  const base = validateFloorplan(input);
-  if (!base.ok) return base;
+  if (!input || typeof input !== "object") {
+    return { ok: false, error: "Floor must be an object." };
+  }
   const raw = input as Record<string, unknown>;
+  // AI floors often omit title/levelName; a floor's name never justifies rejecting the plan.
+  const hasName =
+    (typeof raw.title === "string" && raw.title.trim()) ||
+    (typeof raw.levelName === "string" && raw.levelName.trim());
+  const base = validateFloorplan(
+    hasName ? raw : { ...raw, title: `Floor ${fallbackIndex + 1}` }
+  );
+  if (!base.ok) return base;
   const id =
     typeof raw.id === "string" && raw.id.trim()
       ? raw.id.trim()
@@ -495,9 +504,8 @@ export function validateBuildingPlan(
     return { ok: false, error: "BuildingPlan must be an object." };
   }
   const raw = input as Record<string, unknown>;
-  if (typeof raw.title !== "string" || !raw.title.trim()) {
-    return { ok: false, error: "Building title is required." };
-  }
+  const title =
+    typeof raw.title === "string" && raw.title.trim() ? raw.title.trim() : "Custom Floorplan";
   if (!Array.isArray(raw.floors) || raw.floors.length === 0) {
     return { ok: false, error: "BuildingPlan must contain at least one floor." };
   }
@@ -519,7 +527,7 @@ export function validateBuildingPlan(
   return {
     ok: true,
     data: {
-      title: raw.title.trim(),
+      title,
       ...(typeof raw.subtitle === "string" && raw.subtitle.trim()
         ? { subtitle: raw.subtitle.trim() }
         : {}),

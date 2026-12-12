@@ -70,6 +70,16 @@ describe("multi-floor BuildingPlan schema & preservation merge", () => {
     });
     expect(validateFloorplan(broken).ok).toBe(false);
   });
+
+  it("accepts AI buildings whose floors (and building) omit title/levelName", () => {
+    const { title: _t, levelName: _l, ...floor } = structuredClone(PRESET_2BR_BUILDING.floors[0]);
+    const res = validateBuildingPlan({ floors: [floor] });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.data.title).toBe("Custom Floorplan");
+      expect(res.data.floors[0].title).toBe("Floor 1");
+    }
+  });
 });
 
 describe("side-by-side compiler & multi-floor DXF export", () => {

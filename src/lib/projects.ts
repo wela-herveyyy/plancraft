@@ -5,6 +5,7 @@ export interface StoredChatMessage {
   id: string;
   role: "assistant" | "user";
   text: string;
+  images?: string[];
   mode?: "openai" | "local";
   snapshot?: BuildingPlan;
 }
@@ -192,7 +193,11 @@ export function saveProjectStore(store: ProjectStore): void {
         projects: trimmed.projects.map((p) => ({
           ...p,
           dxfCached: undefined,
-          messages: p.messages.map((m) => ({ ...m, snapshot: undefined })),
+          messages: p.messages.map((m) => ({
+            ...m,
+            snapshot: undefined,
+            images: undefined,
+          })),
         })),
       };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(compact));

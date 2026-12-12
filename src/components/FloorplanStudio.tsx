@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FiArrowUp, FiImage, FiPaperclip, FiSquare, FiX } from "react-icons/fi";
 import {
   FloorplanCanvas,
   formatArea,
@@ -31,6 +32,45 @@ const FOLLOWUP_CHIPS = [
   "Add structural columns",
   "Rename Bedroom 2 to Study",
 ];
+
+const MAX_ATTACHMENTS = 4;
+
+async function compressImageFile(file: File): Promise<string> {
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () =>
+      typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("Read failed"));
+    reader.onerror = () => reject(new Error("Read failed"));
+    reader.readAsDataURL(file);
+  });
+
+  if (typeof document === "undefined") return rawDataUrl;
+
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Decode failed"));
+      el.src = rawDataUrl;
+    });
+
+    const maxDim = Math.max(img.width, img.height);
+    if (maxDim <= 1024 && rawDataUrl.length <= 350_000) {
+      return rawDataUrl;
+    }
+
+    const scale = maxDim > 1024 ? 1024 / maxDim : 1;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return rawDataUrl;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", 0.82);
+  } catch {
+    return rawDataUrl;
+  }
+}
 
 function MiniFloorplanThumb({ plan }: { plan: BuildingPlan }) {
   const compiled = useMemo(() => compileBuildingPlan(plan), [plan]);
@@ -110,6 +150,9 @@ export function FloorplanStudio({
   const [selectedRoom, setSelectedRoom] = useState<SelectedRoomInfo | null>(null);
   const [showProjectsMenu, setShowProjectsMenu] = useState(false);
   const [input, setInput] = useState("");
+  const [attachments, setAttachments] = useState<string[]>([]);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [previewImage, setPreviewImage] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [activeJob, setActiveJob] = useState<ChatJob | null>(null);
   const [stepsExpanded, setStepsExpanded] = useState(true);
@@ -119,6 +162,7 @@ export function FloorplanStudio({
 
   const formRef = useRef<HTMLFormElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const projectsMenuRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -442,6 +486,16 @@ export function FloorplanStudio({
     selectedRoom,
   ]);
 
+  // Close image preview lightbox on Escape
+  useEffect(() => {
+    if (!previewImage) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setPreviewImage(null);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [previewImage]);
+
   // Close Projects popover on outside click or Escape
   useEffect(() => {
     if (!showProjectsMenu) return;
@@ -489,15 +543,30 @@ export function FloorplanStudio({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handleUndo, handleRedo]);
 
+  const handleAttachFiles = useCallback(async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList).filter((f) => f.type.startsWith("image/"));
+    if (files.length === 0) return;
+
+    const encoded = await Promise.all(
+      files.slice(0, MAX_ATTACHMENTS).map((f) => compressImageFile(f))
+    );
+    setAttachments((prev) => [...prev, ...encoded].slice(0, MAX_ATTACHMENTS));
+  }, []);
+
   const sendMessage = useCallback(
-    async (text: string) => {
-      const trimmed = text.trim();
+    async (text: string, images: string[] = []) => {
+      const trimmed =
+        text.trim() ||
+        (images.length > 0
+          ? "Analyze the attached reference image(s) and draft a matching CAD floorplan."
+          : "");
       if (!trimmed || isGenerating) return;
 
       const userMsg: StoredChatMessage = {
         id: `u-${Date.now()}`,
         role: "user",
         text: trimmed,
+        ...(images.length > 0 ? { images } : {}),
       };
       updateActiveProject((p) => ({
         ...p,
@@ -505,6 +574,7 @@ export function FloorplanStudio({
         messages: [...p.messages, userMsg],
       }));
       setInput("");
+      if (images.length > 0) setAttachments([]);
       sendingStartRef.current = Date.now();
       setIsSending(true);
 
@@ -518,6 +588,7 @@ export function FloorplanStudio({
           signal: controller.signal,
           body: JSON.stringify({
             message: trimmed,
+            ...(images.length > 0 ? { images } : {}),
             building,
             activeFloorId,
           }),
@@ -796,7 +867,19 @@ export function FloorplanStudio({
 
   function handleFormSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    void sendMessage(input);
+    void sendMessage(input, attachments);
+  }
+
+  function handlePaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
+    const items = Array.from(e.clipboardData?.items ?? []);
+    const imageFiles = items
+      .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+      .map((item) => item.getAsFile())
+      .filter((f): f is File => f !== null);
+    if (imageFiles.length > 0) {
+      e.preventDefault();
+      void handleAttachFiles(imageFiles);
+    }
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -1104,8 +1187,28 @@ export function FloorplanStudio({
               if (msg.role === "user") {
                 return (
                   <div key={msg.id} className="animate-surface-enter flex justify-end">
-                    <div className="max-w-[88%] rounded-xl border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] px-3.5 py-2.5 text-sm leading-relaxed">
-                      {msg.text}
+                    <div className="max-w-[88%] space-y-2 rounded-xl border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] px-3.5 py-2.5 text-sm leading-relaxed">
+                      {msg.images && msg.images.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {msg.images.map((src, idx) => (
+                            <button
+                              key={`${msg.id}-img-${idx}`}
+                              type="button"
+                              onClick={() => setPreviewImage(src)}
+                              className="group relative overflow-hidden rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] focus:outline-none"
+                              title="Click to enlarge"
+                            >
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={src}
+                                alt={`Attachment ${idx + 1}`}
+                                className="h-20 w-24 object-cover transition-transform duration-150 group-hover:scale-105"
+                              />
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <p>{msg.text}</p>
                     </div>
                   </div>
                 );
@@ -1239,9 +1342,10 @@ export function FloorplanStudio({
                       <button
                         type="button"
                         onClick={handleCancelGeneration}
-                        className="rounded border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-2 py-0.5 text-[11px] font-semibold text-[#dc2626] hover:bg-[var(--pc-surface-high)]"
+                        className="inline-flex items-center gap-1 rounded border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-2 py-0.5 text-[11px] font-semibold text-[#dc2626] hover:bg-[var(--pc-surface-high)]"
                       >
-                        Stop
+                        <FiSquare className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
+                        <span>Stop</span>
                       </button>
                     </div>
                   </div>
@@ -1317,8 +1421,75 @@ export function FloorplanStudio({
             <form
               ref={formRef}
               onSubmit={handleFormSubmit}
-              className="space-y-2 rounded-xl border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] p-3 transition-colors focus-within:border-[var(--pc-primary)]"
+              onDragOver={(e) => {
+                if (e.dataTransfer?.types?.includes("Files")) {
+                  e.preventDefault();
+                  setIsDraggingFile(true);
+                }
+              }}
+              onDragLeave={() => setIsDraggingFile(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDraggingFile(false);
+                if (e.dataTransfer?.files?.length) {
+                  void handleAttachFiles(e.dataTransfer.files);
+                }
+              }}
+              className={`space-y-2 rounded-xl border bg-[var(--pc-surface-low)] p-3 transition-colors focus-within:border-[var(--pc-primary)] ${
+                isDraggingFile
+                  ? "border-[#0ea5e9] ring-2 ring-[#0ea5e9]/30"
+                  : "border-[var(--pc-outline-variant)]"
+              }`}
             >
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files?.length) {
+                    void handleAttachFiles(e.target.files);
+                  }
+                  e.target.value = "";
+                }}
+              />
+
+              {attachments.length > 0 && (
+                <div className="flex flex-wrap gap-2 pb-1">
+                  {attachments.map((src, idx) => (
+                    <div
+                      key={`draft-att-${idx}`}
+                      className="group relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setPreviewImage(src)}
+                        className="h-full w-full focus:outline-none"
+                        title="Preview attachment"
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={src}
+                          alt={`Attached image ${idx + 1}`}
+                          className="h-full w-full object-cover"
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAttachments((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        aria-label={`Remove attachment ${idx + 1}`}
+                        className="absolute top-0.5 right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-black/75 text-white transition-transform hover:scale-110"
+                      >
+                        <FiX className="h-2.5 w-2.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               <label htmlFor="prompt-input" className="sr-only">
                 Describe a floorplan or edit
               </label>
@@ -1329,23 +1500,49 @@ export function FloorplanStudio({
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={handleKeyDown}
+                onPaste={handlePaste}
                 placeholder={
-                  building
-                    ? "Ask to add a 2nd floor, columns, rooms, or edits..."
-                    : "Describe a floorplan to build from scratch..."
+                  isDraggingFile
+                    ? "Drop floorplan image or sketch here..."
+                    : building
+                      ? "Ask for edits or attach a sketch/reference photo..."
+                      : "Describe a floorplan or attach a sketch/photo..."
                 }
                 className="w-full resize-none border-0 bg-transparent p-0 text-sm text-[var(--pc-on-surface)] placeholder:text-[var(--pc-on-surface-variant)] focus:outline-none"
               />
               <div className="flex items-center justify-between gap-2 pt-1">
-                <span className="font-mono-tabular text-[11px] font-medium text-[var(--pc-on-surface-variant)]">
-                  {unitSystem === "m" ? "Metric (m)" : "Imperial (ft)"} · Enter to send
-                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={isGenerating || attachments.length >= MAX_ATTACHMENTS}
+                    onClick={() => fileInputRef.current?.click()}
+                    title="Attach reference image or sketch (max 4)"
+                    aria-label="Attach image"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] text-[var(--pc-on-surface-variant)] transition-colors hover:border-[var(--pc-primary)] hover:text-[var(--pc-on-surface)] disabled:opacity-40"
+                  >
+                    <FiPaperclip className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isGenerating || attachments.length >= MAX_ATTACHMENTS}
+                    onClick={() => fileInputRef.current?.click()}
+                    title="Upload floorplan photo"
+                    aria-label="Upload photo"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] text-[var(--pc-on-surface-variant)] transition-colors hover:border-[var(--pc-primary)] hover:text-[var(--pc-on-surface)] disabled:opacity-40 sm:hidden"
+                  >
+                    <FiImage className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <span className="font-mono-tabular pl-1 text-[11px] font-medium text-[var(--pc-on-surface-variant)]">
+                    {unitSystem === "m" ? "Metric (m)" : "Imperial (ft)"} · Paste or attach
+                  </span>
+                </div>
                 <button
                   type="submit"
-                  disabled={isGenerating || !input.trim()}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#1d4ed8] px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                  disabled={isGenerating || (!input.trim() && attachments.length === 0)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#1d4ed8] px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
                 >
-                  <span>{isGenerating ? "Drafting…" : "Generate ↑"}</span>
+                  <span>{isGenerating ? "Drafting…" : "Generate"}</span>
+                  {!isGenerating && <FiArrowUp className="h-3.5 w-3.5" aria-hidden="true" />}
                 </button>
               </div>
             </form>
@@ -1456,14 +1653,46 @@ export function FloorplanStudio({
               <button
                 type="button"
                 onClick={handleCancelGeneration}
-                className="pointer-events-auto relative shrink-0 rounded-full bg-[#fef2f2] px-2.5 py-0.5 text-[11px] font-semibold text-[#dc2626]"
+                className="pointer-events-auto relative inline-flex shrink-0 items-center gap-1 rounded-full bg-[#fef2f2] px-2.5 py-0.5 text-[11px] font-semibold text-[#dc2626]"
               >
-                Stop
+                <FiSquare className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
+                <span>Stop</span>
               </button>
             </div>
           )}
         </main>
       </div>
+
+      {/* Attachment Lightbox Modal */}
+      {previewImage && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Image attachment preview"
+          onClick={() => setPreviewImage(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="animate-surface-enter relative max-h-[90dvh] max-w-4xl overflow-hidden rounded-xl border border-white/15 bg-[#090d16] shadow-2xl"
+          >
+            <button
+              type="button"
+              onClick={() => setPreviewImage(null)}
+              aria-label="Close image preview"
+              className="absolute top-3 right-3 z-10 flex h-8 w-8 items-center justify-center rounded-full bg-black/75 text-white transition-colors hover:bg-black"
+            >
+              <FiX className="h-4 w-4" aria-hidden="true" />
+            </button>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={previewImage}
+              alt="Full-size attachment preview"
+              className="max-h-[88dvh] w-auto object-contain"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

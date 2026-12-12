@@ -95,7 +95,8 @@ Rules:
 - For adding a 2nd/3rd floor, set "action": "add_floor" and include updated "spec" (width, height, floors, bedrooms).
 - For removing a floor, set "action": "delete_floor" and "targetFloorId".
 - For renaming a room, set "action": "rename_room", "fromRoom", and "toRoom".
-- For additive edits (add columns, add furniture, add slabs, resize, surprise me), set "action": "edit_existing".`;
+- For additive edits (add columns, add furniture, add slabs, resize, surprise me), set "action": "edit_existing".
+- If reference floorplan/sketch images are attached, inspect their layout, proportions, dimensions, floor count, bedroom/bathroom count, and room labels to populate "spec" accurately.`;
 
 const BASE_STEPS: Array<{ id: string; label: string }> = [
   { id: "analyze", label: "Analyzing architectural brief" },
@@ -283,6 +284,7 @@ function applyBriefIntent(
 export async function runFloorplanGeneration(
   params: {
     message: string;
+    images?: string[];
     building: BuildingPlan | null;
     activeFloorId: string;
   },
@@ -298,12 +300,15 @@ export async function runFloorplanGeneration(
 
   const current = params.building;
   const activeFloorId = params.activeFloorId;
+  const images = params.images ?? [];
 
   emit(
     "analyze",
-    current
-      ? `Parsing edit for ${current.floors.length}-floor plan`
-      : "Parsing architectural requirements"
+    images.length > 0
+      ? `Inspecting ${images.length} attached reference image${images.length > 1 ? "s" : ""}`
+      : current
+        ? `Parsing edit for ${current.floors.length}-floor plan`
+        : "Parsing architectural requirements"
   );
 
   const apiKey = process.env.OPENAI_API_KEY?.trim();
@@ -311,15 +316,42 @@ export async function runFloorplanGeneration(
   let usedOpenAi = false;
 
   if (apiKey) {
-    try {
-      const client = new OpenAI({
-        apiKey,
-        baseURL: process.env.OPENAI_BASE_URL?.trim() || undefined,
-        maxRetries: 0,
-        timeout: Number(process.env.OPENAI_TIMEOUT_MS) || 60_000,
-      });
+    const client = new OpenAI({
+      apiKey,
+      baseURL: process.env.OPENAI_BASE_URL?.trim() || undefined,
+      maxRetries: 0,
+      timeout: Number(process.env.OPENAI_TIMEOUT_MS) || 60_000,
+    });
 
-      emit("draft", "Extracting architectural brief via OpenAI SDK");
+    const payloadSummary = JSON.stringify({
+      instruction: params.message.trim(),
+      activeFloorId,
+      hasAttachedImages: images.length > 0,
+      currentSummary: current
+        ? {
+            title: current.title,
+            floors: current.floors.map((f) => ({
+              id: f.id,
+              width: f.width,
+              height: f.height,
+              rooms: f.rooms.map((r) => r.name),
+            })),
+          }
+        : null,
+    });
+
+    const requestBrief = async (withImages: boolean) => {
+      const userContent: OpenAI.Chat.Completions.ChatCompletionContentPart[] | string =
+        withImages && images.length > 0
+          ? [
+              { type: "text", text: payloadSummary },
+              ...images.map((url) => ({
+                type: "image_url" as const,
+                image_url: { url },
+              })),
+            ]
+          : payloadSummary;
+
       const stream = await client.chat.completions.create(
         {
           model: process.env.OPENAI_MODEL?.trim() || "gpt-4o-mini",
@@ -328,24 +360,7 @@ export async function runFloorplanGeneration(
           stream: true,
           messages: [
             { role: "system", content: BRIEF_SYSTEM_PROMPT },
-            {
-              role: "user",
-              content: JSON.stringify({
-                instruction: params.message.trim(),
-                activeFloorId,
-                currentSummary: current
-                  ? {
-                      title: current.title,
-                      floors: current.floors.map((f) => ({
-                        id: f.id,
-                        width: f.width,
-                        height: f.height,
-                        rooms: f.rooms.map((r) => r.name),
-                      })),
-                    }
-                  : null,
-              }),
-            },
+            { role: "user", content: userContent },
           ],
         },
         { signal: hooks?.signal }
@@ -389,6 +404,28 @@ export async function runFloorplanGeneration(
         }
       }
 
+      return rawContent;
+    };
+
+    try {
+      emit(
+        "draft",
+        images.length > 0
+          ? "Analyzing attached image(s) & extracting architectural brief"
+          : "Extracting architectural brief via OpenAI SDK"
+      );
+      let rawContent = "";
+      try {
+        rawContent = await requestBrief(images.length > 0);
+      } catch (imgErr) {
+        if (hooks?.signal?.aborted || images.length === 0) {
+          throw imgErr;
+        }
+        // Fallback once to text-only if upstream model rejects image_url inputs
+        emit("draft", "Retrying architectural brief extraction");
+        rawContent = await requestBrief(false);
+      }
+
       if (rawContent) {
         brief = JSON.parse(extractJsonText(rawContent)) as BriefResponsePayload;
         usedOpenAi = true;
@@ -424,7 +461,12 @@ export async function runFloorplanGeneration(
 export function parseChatRequestBody(raw: unknown):
   | {
       ok: true;
-      data: { message: string; building: BuildingPlan | null; activeFloorId: string };
+      data: {
+        message: string;
+        images: string[];
+        building: BuildingPlan | null;
+        activeFloorId: string;
+      };
     }
   | { ok: false; error: string } {
   if (!raw || typeof raw !== "object") {
@@ -432,13 +474,30 @@ export function parseChatRequestBody(raw: unknown):
   }
   const body = raw as {
     message?: unknown;
+    images?: unknown;
     building?: unknown;
     floorplan?: unknown;
     activeFloorId?: unknown;
   };
-  if (typeof body.message !== "string" || !body.message.trim()) {
-    return { ok: false, error: "Message is required." };
+
+  const images = Array.isArray(body.images)
+    ? body.images
+        .filter(
+          (item): item is string =>
+            typeof item === "string" &&
+            /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(item) &&
+            item.length <= 5_500_000
+        )
+        .slice(0, 4)
+    : [];
+
+  const rawText = typeof body.message === "string" ? body.message.trim() : "";
+  if (!rawText && images.length === 0) {
+    return { ok: false, error: "Message or image attachment is required." };
   }
+  const message =
+    rawText ||
+    "Analyze the attached reference image(s) and draft a matching CAD floorplan.";
 
   let current: BuildingPlan | null = null;
   if (body.building === null || body.building === undefined) {
@@ -465,7 +524,8 @@ export function parseChatRequestBody(raw: unknown):
   return {
     ok: true,
     data: {
-      message: body.message.trim(),
+      message,
+      images,
       building: current,
       activeFloorId,
     },
@@ -495,6 +555,7 @@ function pruneExpiredJobs(map: Map<string, StoredJobEntry>): void {
 
 export function startChatJobWithTask(params: {
   message: string;
+  images?: string[];
   building: BuildingPlan | null;
   activeFloorId: string;
 }): { job: ChatJob; done: Promise<void> } {
@@ -555,6 +616,7 @@ export function startChatJobWithTask(params: {
 
 export function startChatJob(params: {
   message: string;
+  images?: string[];
   building: BuildingPlan | null;
   activeFloorId: string;
 }): ChatJob {

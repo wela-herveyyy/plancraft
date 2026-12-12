@@ -28,6 +28,7 @@ import {
 import {
   describeDraftStreamProgress,
   getChatJob,
+  parseChatRequestBody,
   startChatJob,
 } from "../chat-jobs";
 import {
@@ -651,5 +652,22 @@ describe("CADcraft-grade parametric floorplan generator", () => {
     expect(parsed.floors).toBe(2);
     expect(parsed.bedrooms).toBe(3);
     expect(parsed.includeSlabs).toBe(true);
+  });
+
+  it("parses image attachments cleanly and allows image-only chat submissions", () => {
+    const validImg = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const imageOnly = parseChatRequestBody({
+      message: "   ",
+      images: [validImg, "https://evil.example.com/x.png", "not-an-image"],
+      building: null,
+    });
+    expect(imageOnly.ok).toBe(true);
+    if (imageOnly.ok) {
+      expect(imageOnly.data.images).toEqual([validImg]);
+      expect(imageOnly.data.message).toContain("attached reference image");
+    }
+
+    const empty = parseChatRequestBody({ message: "   ", images: ["bad"] });
+    expect(empty.ok).toBe(false);
   });
 });

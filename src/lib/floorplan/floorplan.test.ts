@@ -112,6 +112,15 @@ describe("side-by-side compiler & multi-floor DXF export", () => {
 });
 
 describe("local fallback editor", () => {
+  it("builds a full BuildingPlan from a blank project (null)", () => {
+    const built = applyLocalEdit(
+      "Design a proposed two-storey 8m x 9m house",
+      null
+    );
+    expect(built.building.floors.length).toBe(2);
+    expect(validateBuildingPlan(built.building).ok).toBe(true);
+  });
+
   it("appends a second floor without erasing floor 1", () => {
     const res = applyLocalEdit("can you make another floor? with 3 br", PRESET_2BR_BUILDING);
     expect(res.building.floors.length).toBe(2);

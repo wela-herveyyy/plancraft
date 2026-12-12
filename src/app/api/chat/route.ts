@@ -40,8 +40,8 @@ CRITICAL RULES (MUST OBEY):
    - NEVER drop existing "columns", "beams", "grid", or "fixtures". Only include "clearFields": ["columns", "beams"] if the user explicitly asks to remove them.
 3. DELETING A FLOOR:
    - Set "action": "delete_floor" and "targetFloorId".
-4. FULL BUILDING REDESIGN ("replace everything with an office", "start over as a 2-storey villa"):
-   - Set "action": "replace_building" and provide the full "building": { title, unit: "m", floors: [...] }.
+4. BLANK PROJECT OR FULL BUILDING REDESIGN ("replace everything", "start over", or when currentBuilding is null):
+   - Set "action": "replace_building" and provide the complete "building": { title, unit: "m", floors: [...] } including walls, openings, rooms, grid, columns, beams, and fixtures.
 
 FloorLevel JSON fields:
 - id, levelName, elevation (0 for 1F, 3.0 for 2F), title, unit: "m", width (>0), height (>0)
@@ -98,8 +98,21 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Message is required." }, { status: 400 });
   }
 
-  let current: BuildingPlan;
-  if (body.building) {
+  let current: BuildingPlan | null = null;
+  if (body.building === null || body.building === undefined) {
+    if (body.floorplan) {
+      const validF = validateFloorplan(body.floorplan);
+      if (!validF.ok) {
+        return NextResponse.json(
+          { error: `Invalid current floorplan: ${validF.error}` },
+          { status: 400 }
+        );
+      }
+      current = floorplanToBuilding(validF.data);
+    } else {
+      current = null;
+    }
+  } else {
     const validB = validateBuildingPlan(body.building);
     if (!validB.ok) {
       return NextResponse.json(
@@ -108,26 +121,12 @@ export async function POST(req: Request) {
       );
     }
     current = validB.data;
-  } else if (body.floorplan) {
-    const validF = validateFloorplan(body.floorplan);
-    if (!validF.ok) {
-      return NextResponse.json(
-        { error: `Invalid current floorplan: ${validF.error}` },
-        { status: 400 }
-      );
-    }
-    current = floorplanToBuilding(validF.data);
-  } else {
-    return NextResponse.json(
-      { error: "building or floorplan is required." },
-      { status: 400 }
-    );
   }
 
   const activeFloorId =
-    typeof body.activeFloorId === "string" && body.activeFloorId !== "all"
+    current && typeof body.activeFloorId === "string" && body.activeFloorId !== "all"
       ? body.activeFloorId
-      : current.floors[0].id;
+      : current?.floors[0]?.id ?? "floor-1";
 
   const apiKey = process.env.OPENAI_API_KEY?.trim();
   if (!apiKey) {
@@ -149,11 +148,19 @@ export async function POST(req: Request) {
       { role: "system", content: SYSTEM_PROMPT },
       {
         role: "user",
-        content: JSON.stringify({
-          instruction: body.message.trim(),
-          activeFloorId,
-          currentBuilding: current,
-        }),
+        content: JSON.stringify(
+          current
+            ? {
+                instruction: body.message.trim(),
+                activeFloorId,
+                currentBuilding: current,
+              }
+            : {
+                instruction: body.message.trim(),
+                currentBuilding: null,
+                note: "Blank project: return action='replace_building' with a complete, valid BuildingPlan including grid, columns, beams, walls, openings, rooms, and fixtures.",
+              }
+        ),
       },
     ];
 
@@ -185,7 +192,43 @@ export async function POST(req: Request) {
       const nextTitle =
         typeof parsed.buildingTitle === "string" && parsed.buildingTitle.trim()
           ? parsed.buildingTitle.trim()
-          : current.title;
+          : current?.title ?? "Custom Floorplan";
+
+      // If starting from a blank project (current === null), build a full BuildingPlan
+      if (!current) {
+        const candidateBuilding =
+          parsed.building && typeof parsed.building === "object"
+            ? parsed.building
+            : parsed.floor && typeof parsed.floor === "object"
+              ? { title: nextTitle, unit: "m", floors: [parsed.floor] }
+              : null;
+
+        if (!candidateBuilding) {
+          lastValidationError = "AI did not return a BuildingPlan for the blank project.";
+          messages.push(
+            { role: "assistant", content: rawContent },
+            { role: "user", content: "Return action='replace_building' with a complete building: { title, unit: 'm', floors: [...] }." }
+          );
+          continue;
+        }
+
+        const validNew = validateBuildingPlan(candidateBuilding);
+        if (!validNew.ok) {
+          lastValidationError = `AI building validation failed (${validNew.error}).`;
+          messages.push(
+            { role: "assistant", content: rawContent },
+            { role: "user", content: `Fix this validation error and return valid JSON: ${validNew.error}` }
+          );
+          continue;
+        }
+
+        return NextResponse.json({
+          reply,
+          action: "replace_building",
+          building: validNew.data,
+          mode: "openai" as const,
+        });
+      }
 
       if (action === "add_floor") {
         const candidate =

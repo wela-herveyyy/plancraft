@@ -11,39 +11,25 @@ import {
   type WorkspaceMode,
 } from "@/components/FloorplanCanvas";
 import { compileBuildingPlan } from "@/lib/floorplan/geometry";
+import type { BuildingPlan } from "@/lib/floorplan/schema";
 import {
-  BUILDING_PRESETS,
-  PRESET_2BR_BUILDING,
-  PRESET_2STOREY_BUILDING,
-} from "@/lib/floorplan/presets";
-import { validateBuildingPlan, type BuildingPlan } from "@/lib/floorplan/schema";
+  cacheDxfForBuilding,
+  createBlankProject,
+  loadProjectStore,
+  PRESET_PROMPTS,
+  saveProjectStore,
+  type StoredChatMessage,
+  type StudioProject,
+} from "@/lib/projects";
 
-interface ChatMessage {
-  id: string;
-  role: "assistant" | "user";
-  text: string;
-  mode?: "openai" | "local";
-  snapshot?: BuildingPlan;
-}
-
-const STORAGE_KEY = "plancraft-studio-v1";
 const MAX_HISTORY = 25;
 
-const EXAMPLE_PROMPTS = [
+const FOLLOWUP_CHIPS = [
   "Add a 2nd floor with 3 bedrooms",
   "Surprise me with furniture",
   "Add structural columns",
   "Rename Bedroom 2 to Study",
 ];
-
-function createWelcomeMessage(): ChatMessage {
-  return {
-    id: "welcome",
-    role: "assistant",
-    text: "Drafted your architectural & structural plan with grid bubbles, RC columns, tie beams, and fixtures. Ask to add a 2nd floor, edit rooms, or export a multi-layer .dxf.",
-    snapshot: structuredClone(PRESET_2BR_BUILDING),
-  };
-}
 
 function MiniFloorplanThumb({ plan }: { plan: BuildingPlan }) {
   const compiled = useMemo(() => compileBuildingPlan(plan), [plan]);
@@ -108,28 +94,21 @@ export function FloorplanStudio({
   initialPrompt,
 }: FloorplanStudioProps = {}) {
   const router = useRouter();
-  const initialPlan = useMemo(() => {
-    const found = BUILDING_PRESETS.find((p) => p.id === initialPreset);
-    return structuredClone(found ? found.plan : PRESET_2BR_BUILDING);
-  }, [initialPreset]);
 
-  const [history, setHistory] = useState<BuildingPlan[]>(() => [initialPlan]);
+  const [projects, setProjects] = useState<StudioProject[]>(() => [
+    createBlankProject("Untitled Floorplan"),
+  ]);
+  const [activeProjectId, setActiveProjectId] = useState<string>(() => projects[0].id);
+  const [history, setHistory] = useState<Array<BuildingPlan | null>>([null]);
   const [historyIndex, setHistoryIndex] = useState(0);
-  const building = history[historyIndex];
 
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("cad");
   const [unitSystem, setUnitSystem] = useState<UnitSystem>("m");
   const [mobileTab, setMobileTab] = useState<"chat" | "canvas">("chat");
   const [activeFloorId, setActiveFloorId] = useState<string>("all");
-  const [selectedRoom, setSelectedRoom] = useState<SelectedRoomInfo | null>(() => {
-    const first = initialPlan.floors[0];
-    return first.rooms[0]
-      ? { floorId: first.id, levelName: first.levelName, room: first.rooms[0] }
-      : null;
-  });
-  const [showPresetMenu, setShowPresetMenu] = useState(false);
-  const [messages, setMessages] = useState<ChatMessage[]>(() => [createWelcomeMessage()]);
-  const [input, setInput] = useState(initialPrompt ?? "");
+  const [selectedRoom, setSelectedRoom] = useState<SelectedRoomInfo | null>(null);
+  const [showProjectsMenu, setShowProjectsMenu] = useState(false);
+  const [input, setInput] = useState("");
   const [isSending, setIsSending] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [hydrated, setHydrated] = useState(false);
@@ -137,16 +116,38 @@ export function FloorplanStudio({
   const formRef = useRef<HTMLFormElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const presetMenuRef = useRef<HTMLDivElement>(null);
+  const projectsMenuRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const didAutoRunRef = useRef(false);
+
+  const activeProject = useMemo(
+    () => projects.find((p) => p.id === activeProjectId) ?? projects[0],
+    [projects, activeProjectId]
+  );
+
+  const building = activeProject?.building ?? null;
+  const messages = useMemo(
+    () => activeProject?.messages ?? [],
+    [activeProject?.messages]
+  );
 
   const canUndo = historyIndex > 0;
   const canRedo = historyIndex < history.length - 1;
 
+  const updateActiveProject = useCallback(
+    (updater: (prev: StudioProject) => StudioProject) => {
+      setProjects((prevList) =>
+        prevList.map((p) => (p.id === activeProjectId ? updater(p) : p))
+      );
+    },
+    [activeProjectId]
+  );
+
   const commitBuilding = useCallback(
     (next: BuildingPlan) => {
       const cloned = structuredClone(next);
+      const dxf = cacheDxfForBuilding(cloned);
       setHistory((prev) => {
         const sliced = prev.slice(0, historyIndex + 1);
         const appended = [...sliced, cloned];
@@ -155,98 +156,104 @@ export function FloorplanStudio({
           : appended;
       });
       setHistoryIndex((prev) => Math.min(prev + 1, MAX_HISTORY - 1));
+      updateActiveProject((p) => ({
+        ...p,
+        name:
+          p.name === "Untitled Floorplan" || p.building === null
+            ? cloned.title
+            : p.name,
+        updatedAt: Date.now(),
+        building: cloned,
+        dxfCached: dxf,
+      }));
     },
-    [historyIndex]
+    [historyIndex, updateActiveProject]
+  );
+
+  const applyHistoryBuilding = useCallback(
+    (targetIdx: number) => {
+      const target = history[targetIdx] ?? null;
+      setHistoryIndex(targetIdx);
+      updateActiveProject((p) => ({
+        ...p,
+        updatedAt: Date.now(),
+        building: target ? structuredClone(target) : null,
+        dxfCached: cacheDxfForBuilding(target),
+      }));
+    },
+    [history, updateActiveProject]
   );
 
   const handleUndo = useCallback(() => {
-    setHistoryIndex((i) => Math.max(0, i - 1));
-  }, []);
+    if (historyIndex > 0) applyHistoryBuilding(historyIndex - 1);
+  }, [historyIndex, applyHistoryBuilding]);
 
   const handleRedo = useCallback(() => {
-    setHistoryIndex((i) => Math.min(history.length - 1, i + 1));
-  }, [history.length]);
+    if (historyIndex < history.length - 1) applyHistoryBuilding(historyIndex + 1);
+  }, [historyIndex, history.length, applyHistoryBuilding]);
 
-  // Hydrate workspace from localStorage after mount (unless landing preset/prompt passed)
+  // Hydrate multi-project store from localStorage on mount
   useEffect(() => {
-    if (initialPreset || initialPrompt) {
-      setHydrated(true);
-      return;
-    }
-    try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as {
-          building?: unknown;
-          messages?: ChatMessage[];
-          workspaceMode?: WorkspaceMode;
-          unitSystem?: UnitSystem;
-        };
-        const valid = validateBuildingPlan(parsed.building);
-        if (valid.ok) {
-          setHistory([valid.data]);
-          setHistoryIndex(0);
-          const first = valid.data.floors[0];
-          setSelectedRoom(
-            first?.rooms[0]
-              ? { floorId: first.id, levelName: first.levelName, room: first.rooms[0] }
-              : null
-          );
-        }
-        if (Array.isArray(parsed.messages) && parsed.messages.length > 0) {
-          setMessages(parsed.messages);
-        }
-        if (
-          parsed.workspaceMode === "home" ||
-          parsed.workspaceMode === "studio" ||
-          parsed.workspaceMode === "cad"
-        ) {
-          setWorkspaceMode(parsed.workspaceMode);
-        }
-        if (parsed.unitSystem === "m" || parsed.unitSystem === "ft") {
-          setUnitSystem(parsed.unitSystem);
-        }
-      }
-    } catch {
-      // Ignore malformed storage
-    } finally {
-      setHydrated(true);
-    }
-  }, []);
+    const store = loadProjectStore();
+    let initialList = store.projects;
+    let initialActiveId = store.activeProjectId;
 
-  // Persist workspace to localStorage
+    const landingPreset = PRESET_PROMPTS.find((p) => p.id === initialPreset);
+    const pendingPrompt =
+      initialPrompt?.trim() || landingPreset?.prompt || "";
+
+    if (pendingPrompt) {
+      const fresh = createBlankProject(
+        landingPreset?.title ?? "Custom Floorplan"
+      );
+      initialList = [fresh, ...initialList];
+      initialActiveId = fresh.id;
+    }
+
+    const active =
+      initialList.find((p) => p.id === initialActiveId) ?? initialList[0];
+
+    setProjects(initialList);
+    setActiveProjectId(active.id);
+    setHistory([active.building]);
+    setHistoryIndex(0);
+    if (active.building?.floors[0]?.rooms[0]) {
+      const f0 = active.building.floors[0];
+      setSelectedRoom({
+        floorId: f0.id,
+        levelName: f0.levelName,
+        room: f0.rooms[0],
+      });
+    } else {
+      setSelectedRoom(null);
+    }
+    setHydrated(true);
+  }, [initialPreset, initialPrompt]);
+
+  // Persist multi-project store to localStorage whenever projects/active change
   useEffect(() => {
     if (!hydrated) return;
-    try {
-      window.localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({
-          building,
-          messages: messages.slice(-20),
-          workspaceMode,
-          unitSystem,
-        })
-      );
-    } catch {
-      // Ignore quota errors
-    }
-  }, [hydrated, building, messages, workspaceMode, unitSystem]);
+    saveProjectStore({ activeProjectId, projects });
+  }, [hydrated, activeProjectId, projects]);
 
-  // Auto-scroll chat thread on new messages or loading state
+  // Auto-scroll chat thread on new messages or drafting state
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages.length, isSending]);
 
-  // Close preset dropdown on outside click or Escape
+  // Close Projects popover on outside click or Escape
   useEffect(() => {
-    if (!showPresetMenu) return;
+    if (!showProjectsMenu) return;
     function onPointerDown(e: PointerEvent) {
-      if (presetMenuRef.current && !presetMenuRef.current.contains(e.target as Node)) {
-        setShowPresetMenu(false);
+      if (
+        projectsMenuRef.current &&
+        !projectsMenuRef.current.contains(e.target as Node)
+      ) {
+        setShowProjectsMenu(false);
       }
     }
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") setShowPresetMenu(false);
+      if (e.key === "Escape") setShowProjectsMenu(false);
     }
     window.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
@@ -254,7 +261,7 @@ export function FloorplanStudio({
       window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [showPresetMenu]);
+  }, [showProjectsMenu]);
 
   // Ctrl+Z / Ctrl+Shift+Z Undo/Redo shortcuts when not typing in inputs
   useEffect(() => {
@@ -281,60 +288,191 @@ export function FloorplanStudio({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handleUndo, handleRedo]);
 
-  const totalAreaSqm = building.floors.reduce(
-    (sum, f) => sum + f.width * f.height,
-    0
+  const sendMessage = useCallback(
+    async (text: string) => {
+      const trimmed = text.trim();
+      if (!trimmed || isSending) return;
+
+      const userMsg: StoredChatMessage = {
+        id: `u-${Date.now()}`,
+        role: "user",
+        text: trimmed,
+      };
+      updateActiveProject((p) => ({
+        ...p,
+        updatedAt: Date.now(),
+        messages: [...p.messages, userMsg],
+      }));
+      setInput("");
+      setIsSending(true);
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      try {
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            message: trimmed,
+            building,
+            activeFloorId,
+          }),
+        });
+        const data = (await res.json()) as {
+          reply?: string;
+          building?: BuildingPlan;
+          action?: string;
+          mode?: "openai" | "local";
+          error?: string;
+        };
+
+        if (!res.ok || !data.building) {
+          updateActiveProject((p) => ({
+            ...p,
+            updatedAt: Date.now(),
+            messages: [
+              ...p.messages,
+              {
+                id: `a-${Date.now()}`,
+                role: "assistant",
+                text: data.error ?? "Unable to update floorplan.",
+              },
+            ],
+          }));
+          return;
+        }
+
+        commitBuilding(data.building);
+        if (data.action === "add_floor" || building === null) {
+          setActiveFloorId("all");
+        }
+        const f0 = data.building.floors[0];
+        if (!selectedRoom && f0?.rooms[0]) {
+          setSelectedRoom({
+            floorId: f0.id,
+            levelName: f0.levelName,
+            room: f0.rooms[0],
+          });
+        }
+        updateActiveProject((p) => ({
+          ...p,
+          updatedAt: Date.now(),
+          messages: [
+            ...p.messages,
+            {
+              id: `a-${Date.now()}`,
+              role: "assistant",
+              text: data.reply ?? "Built floorplan.",
+              mode: data.mode,
+              snapshot: data.building,
+            },
+          ],
+        }));
+      } catch (err) {
+        const isAbort = err instanceof Error && err.name === "AbortError";
+        updateActiveProject((p) => ({
+          ...p,
+          updatedAt: Date.now(),
+          messages: [
+            ...p.messages,
+            {
+              id: `a-${Date.now()}`,
+              role: "assistant",
+              text: isAbort
+                ? "Generation stopped."
+                : "Network error while contacting /api/chat.",
+            },
+          ],
+        }));
+      } finally {
+        abortRef.current = null;
+        setIsSending(false);
+      }
+    },
+    [
+      isSending,
+      updateActiveProject,
+      building,
+      activeFloorId,
+      commitBuilding,
+      selectedRoom,
+    ]
   );
 
-  function loadPreset(presetPlan: BuildingPlan, label: string) {
-    const cloned = structuredClone(presetPlan);
-    commitBuilding(cloned);
-    setActiveFloorId("all");
-    setSelectedRoom(
-      cloned.floors[0]?.rooms[0]
-        ? {
-            floorId: cloned.floors[0].id,
-            levelName: cloned.floors[0].levelName,
-            room: cloned.floors[0].rooms[0],
-          }
-        : null
-    );
-    setShowPresetMenu(false);
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `preset-${Date.now()}`,
-        role: "assistant",
-        text: `Loaded ${label} (${cloned.floors.length} floor${cloned.floors.length > 1 ? "s" : ""}, ${formatArea(cloned.floors.reduce((s, f) => s + f.width * f.height, 0), unitSystem)} total).`,
-        snapshot: cloned,
-      },
-    ]);
-  }
+  // Auto-build once if launched from Landing Page with ?prompt= or ?preset=
+  useEffect(() => {
+    if (!hydrated || didAutoRunRef.current) return;
+    const landingPreset = PRESET_PROMPTS.find((p) => p.id === initialPreset);
+    const pendingPrompt = initialPrompt?.trim() || landingPreset?.prompt || "";
+    if (pendingPrompt && activeProject?.building === null && activeProject.messages.length === 0) {
+      didAutoRunRef.current = true;
+      void sendMessage(pendingPrompt);
+    }
+  }, [hydrated, initialPreset, initialPrompt, activeProject, sendMessage]);
 
-  function handleResetWorkspace() {
-    const fresh = structuredClone(PRESET_2BR_BUILDING);
-    setHistory([fresh]);
+  const totalAreaSqm = building
+    ? building.floors.reduce((sum, f) => sum + f.width * f.height, 0)
+    : 0;
+
+  function switchProject(targetId: string) {
+    const target = projects.find((p) => p.id === targetId);
+    if (!target) return;
+    setActiveProjectId(target.id);
+    setHistory([target.building]);
     setHistoryIndex(0);
     setActiveFloorId("all");
+    const f0 = target.building?.floors[0];
     setSelectedRoom(
-      fresh.floors[0]?.rooms[0]
-        ? {
-            floorId: fresh.floors[0].id,
-            levelName: fresh.floors[0].levelName,
-            room: fresh.floors[0].rooms[0],
-          }
+      f0?.rooms[0]
+        ? { floorId: f0.id, levelName: f0.levelName, room: f0.rooms[0] }
         : null
     );
-    setMessages([createWelcomeMessage()]);
-    setShowPresetMenu(false);
-    try {
-      window.localStorage.removeItem(STORAGE_KEY);
-    } catch {
-      // Ignore
+    setShowProjectsMenu(false);
+  }
+
+  function handleNewBlankProject() {
+    const blank = createBlankProject(`Project ${projects.length + 1}`);
+    setProjects((prev) => [blank, ...prev]);
+    setActiveProjectId(blank.id);
+    setHistory([null]);
+    setHistoryIndex(0);
+    setActiveFloorId("all");
+    setSelectedRoom(null);
+    setShowProjectsMenu(false);
+  }
+
+  function handleDeleteProject(targetId: string) {
+    if (projects.length <= 1) {
+      const blank = createBlankProject("Untitled Floorplan");
+      setProjects([blank]);
+      setActiveProjectId(blank.id);
+      setHistory([null]);
+      setHistoryIndex(0);
+      setSelectedRoom(null);
+      setShowProjectsMenu(false);
+      return;
+    }
+    const remaining = projects.filter((p) => p.id !== targetId);
+    setProjects(remaining);
+    if (activeProjectId === targetId) {
+      const nextProj = remaining[0];
+      setActiveProjectId(nextProj.id);
+      setHistory([nextProj.building]);
+      setHistoryIndex(0);
+      setActiveFloorId("all");
+      const f0 = nextProj.building?.floors[0];
+      setSelectedRoom(
+        f0?.rooms[0]
+          ? { floorId: f0.id, levelName: f0.levelName, room: f0.rooms[0] }
+          : null
+      );
     }
   }
 
   function handleRenameRoom(floorId: string, roomId: string, newName: string) {
+    if (!building) return;
     const upper = newName.trim().toUpperCase();
     if (!upper) return;
     const next: BuildingPlan = {
@@ -357,6 +495,7 @@ export function FloorplanStudio({
   }
 
   function handleDuplicateFloor(floorId: string) {
+    if (!building) return;
     const source = building.floors.find((f) => f.id === floorId);
     if (!source) return;
     const nextNum = building.floors.length + 1;
@@ -364,19 +503,14 @@ export function FloorplanStudio({
     copy.id = `floor-${Date.now().toString(36)}`;
     copy.levelName = `FLOOR ${nextNum} PLAN`;
     copy.elevation = (nextNum - 1) * 3.0;
-    const next: BuildingPlan = {
-      ...building,
-      floors: [...building.floors, copy],
-    };
-    commitBuilding(next);
+    commitBuilding({ ...building, floors: [...building.floors, copy] });
     setActiveFloorId("all");
   }
 
   function handleDeleteFloor(floorId: string) {
-    if (building.floors.length <= 1) return;
+    if (!building || building.floors.length <= 1) return;
     const remaining = building.floors.filter((f) => f.id !== floorId);
-    const next: BuildingPlan = { ...building, floors: remaining };
-    commitBuilding(next);
+    commitBuilding({ ...building, floors: remaining });
     setActiveFloorId("all");
     if (selectedRoom?.floorId === floorId) {
       const f0 = remaining[0];
@@ -388,91 +522,8 @@ export function FloorplanStudio({
     }
   }
 
-  function handleCancelGeneration() {
-    abortRef.current?.abort();
-  }
-
-  async function sendMessage(text: string) {
-    const trimmed = text.trim();
-    if (!trimmed || isSending) return;
-
-    const userMsg: ChatMessage = {
-      id: `u-${Date.now()}`,
-      role: "user",
-      text: trimmed,
-    };
-    setMessages((prev) => [...prev, userMsg]);
-    setInput("");
-    setIsSending(true);
-
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    try {
-      const res = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify({
-          message: trimmed,
-          building,
-          activeFloorId,
-        }),
-      });
-      const data = (await res.json()) as {
-        reply?: string;
-        building?: BuildingPlan;
-        action?: string;
-        mode?: "openai" | "local";
-        error?: string;
-      };
-
-      if (!res.ok || !data.building) {
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `a-${Date.now()}`,
-            role: "assistant",
-            text: data.error ?? "Unable to update floorplan.",
-          },
-        ]);
-        return;
-      }
-
-      commitBuilding(data.building);
-      if (data.action === "add_floor") {
-        setActiveFloorId("all");
-      }
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}`,
-          role: "assistant",
-          text: data.reply ?? "Updated floorplan.",
-          mode: data.mode,
-          snapshot: data.building,
-        },
-      ]);
-    } catch (err) {
-      const isAbort = err instanceof Error && err.name === "AbortError";
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}`,
-          role: "assistant",
-          text: isAbort
-            ? "Generation stopped. Your floorplan was left unchanged."
-            : "Network error while contacting /api/chat.",
-        },
-      ]);
-    } finally {
-      abortRef.current = null;
-      setIsSending(false);
-    }
-  }
-
   async function handleExportDxf() {
-    if (isExporting) return;
+    if (!building || isExporting) return;
     setIsExporting(true);
     try {
       const res = await fetch("/api/export-dxf", {
@@ -502,7 +553,7 @@ export function FloorplanStudio({
   }
 
   function handleExportSvg() {
-    if (!svgRef.current) return;
+    if (!svgRef.current || !building) return;
     const serializer = new XMLSerializer();
     const raw = serializer.serializeToString(svgRef.current);
     const blob = new Blob([raw], { type: "image/svg+xml;charset=utf-8" });
@@ -538,6 +589,10 @@ export function FloorplanStudio({
     router.refresh();
   }
 
+  function handleCancelGeneration() {
+    abortRef.current?.abort();
+  }
+
   function handleFormSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     void sendMessage(input);
@@ -546,9 +601,7 @@ export function FloorplanStudio({
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      if (e.nativeEvent.isComposing || e.keyCode === 229) {
-        return;
-      }
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
       formRef.current?.requestSubmit();
     }
   }
@@ -561,7 +614,7 @@ export function FloorplanStudio({
           <Link
             href="/"
             title="Back to PlanCraft home"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#1d4ed8] font-display text-xs font-bold text-white hover:opacity-90"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#1d4ed8] font-display text-xs font-bold text-white transition-transform hover:scale-105"
           >
             PC
           </Link>
@@ -577,15 +630,17 @@ export function FloorplanStudio({
                 /
               </span>
               <h1 className="hidden truncate text-sm font-semibold sm:block">
-                {building.title}
+                {activeProject?.name ?? "Untitled Floorplan"}
               </h1>
             </div>
             <p className="font-mono-tabular truncate text-[11px] text-[var(--pc-on-surface-variant)] sm:hidden">
-              {building.title} · {formatArea(totalAreaSqm, unitSystem)}
+              {activeProject?.name} · {building ? formatArea(totalAreaSqm, unitSystem) : "Blank"}
             </p>
           </div>
           <span className="font-mono-tabular hidden rounded border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] px-2 py-0.5 text-[11px] text-[var(--pc-on-surface-variant)] whitespace-nowrap xl:inline-flex">
-            {formatArea(totalAreaSqm, unitSystem)} · {building.floors.length} Floor{building.floors.length > 1 ? "s" : ""} · 1:100
+            {building
+              ? `${formatArea(totalAreaSqm, unitSystem)} · ${building.floors.length} Floor${building.floors.length > 1 ? "s" : ""} · 1:100`
+              : "Blank Drafting Sheet"}
           </span>
         </div>
 
@@ -601,7 +656,7 @@ export function FloorplanStudio({
               role="tab"
               aria-selected={mobileTab === "chat"}
               onClick={() => setMobileTab("chat")}
-              className={`rounded-full px-3 py-1 font-semibold transition-colors ${
+              className={`rounded-full px-3 py-1 font-semibold transition-all duration-150 ${
                 mobileTab === "chat"
                   ? "bg-[var(--pc-surface-lowest)] text-[var(--pc-on-surface)] shadow-2xs"
                   : "text-[var(--pc-on-surface-variant)]"
@@ -614,7 +669,7 @@ export function FloorplanStudio({
               role="tab"
               aria-selected={mobileTab === "canvas"}
               onClick={() => setMobileTab("canvas")}
-              className={`rounded-full px-3 py-1 font-semibold transition-colors ${
+              className={`rounded-full px-3 py-1 font-semibold transition-all duration-150 ${
                 mobileTab === "canvas"
                   ? "bg-[var(--pc-surface-lowest)] text-[var(--pc-on-surface)] shadow-2xs"
                   : "text-[var(--pc-on-surface-variant)]"
@@ -632,7 +687,7 @@ export function FloorplanStudio({
               disabled={!canUndo}
               title="Undo (Ctrl+Z)"
               aria-label="Undo"
-              className="rounded px-2 py-1 text-xs font-semibold hover:bg-[var(--pc-surface-low)] disabled:opacity-40"
+              className="rounded px-2 py-1 text-xs font-semibold transition-colors hover:bg-[var(--pc-surface-low)] disabled:opacity-40"
             >
               ↶
             </button>
@@ -642,7 +697,7 @@ export function FloorplanStudio({
               disabled={!canRedo}
               title="Redo (Ctrl+Shift+Z)"
               aria-label="Redo"
-              className="rounded px-2 py-1 text-xs font-semibold hover:bg-[var(--pc-surface-low)] disabled:opacity-40"
+              className="rounded px-2 py-1 text-xs font-semibold transition-colors hover:bg-[var(--pc-surface-low)] disabled:opacity-40"
             >
               ↷
             </button>
@@ -665,7 +720,7 @@ export function FloorplanStudio({
                 key={mode}
                 type="button"
                 onClick={() => setWorkspaceMode(mode)}
-                className={`rounded-full px-3 py-1 font-semibold transition-colors ${
+                className={`rounded-full px-3 py-1 font-semibold transition-all duration-150 ${
                   workspaceMode === mode
                     ? "bg-[var(--pc-surface-lowest)] text-[var(--pc-on-surface)] shadow-2xs"
                     : "text-[var(--pc-on-surface-variant)] hover:text-[var(--pc-on-surface)]"
@@ -676,40 +731,73 @@ export function FloorplanStudio({
             ))}
           </div>
 
-          {/* New Plan Preset Dropdown */}
-          <div className="relative" ref={presetMenuRef}>
+          {/* Projects Switcher Popover (Multi-Project LocalStorage) */}
+          <div className="relative" ref={projectsMenuRef}>
             <button
               type="button"
-              aria-expanded={showPresetMenu}
-              onClick={() => setShowPresetMenu((v) => !v)}
-              className="inline-flex items-center gap-1 rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-2.5 py-1.5 text-xs font-semibold hover:bg-[var(--pc-surface-low)] sm:px-3"
+              aria-expanded={showProjectsMenu}
+              onClick={() => setShowProjectsMenu((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-2.5 py-1.5 text-xs font-semibold transition-colors hover:bg-[var(--pc-surface-low)] sm:px-3"
             >
-              <span>+ New</span>
-              <span className="hidden sm:inline">plan</span>
+              <span>Projects</span>
+              <span className="font-mono-tabular rounded-full bg-[var(--pc-surface-low)] px-1.5 py-0.2 text-[10px] text-[var(--pc-on-surface-variant)]">
+                {projects.length}
+              </span>
             </button>
-            {showPresetMenu && (
-              <div className="absolute right-0 z-30 mt-1.5 w-56 rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] p-1 shadow-md">
-                {BUILDING_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => loadPreset(preset.plan, preset.label)}
-                    className="flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-xs hover:bg-[var(--pc-surface-low)]"
-                  >
-                    <span className="font-semibold">{preset.label}</span>
-                    <span className="font-mono-tabular text-[11px] text-[var(--pc-on-surface-variant)]">
-                      {preset.plan.floors.length}F
-                    </span>
-                  </button>
-                ))}
-                <div className="my-1 h-px bg-[var(--pc-outline-variant)]" />
+            {showProjectsMenu && (
+              <div className="animate-popover-enter absolute right-0 z-30 mt-1.5 w-72 rounded-xl border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] p-2 shadow-lg">
                 <button
                   type="button"
-                  onClick={handleResetWorkspace}
-                  className="flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-xs font-semibold text-[#dc2626] hover:bg-[var(--pc-surface-low)]"
+                  onClick={handleNewBlankProject}
+                  className="mb-2 flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#1d4ed8] px-3 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90"
                 >
-                  <span>Reset workspace</span>
+                  <span>+ New Blank Project</span>
                 </button>
+
+                <div className="max-h-60 space-y-1 overflow-y-auto">
+                  {projects.map((proj) => {
+                    const isActive = proj.id === activeProjectId;
+                    const area = proj.building
+                      ? proj.building.floors.reduce(
+                          (s, f) => s + f.width * f.height,
+                          0
+                        )
+                      : 0;
+                    return (
+                      <div
+                        key={proj.id}
+                        className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs transition-colors ${
+                          isActive
+                            ? "border-[var(--pc-primary)] bg-[var(--pc-secondary-container)] text-[var(--pc-on-secondary-container)]"
+                            : "border-transparent hover:bg-[var(--pc-surface-low)]"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => switchProject(proj.id)}
+                          className="min-w-0 flex-1 text-left"
+                        >
+                          <p className="truncate font-semibold">{proj.name}</p>
+                          <p className="font-mono-tabular text-[10px] opacity-80">
+                            {proj.building
+                              ? `${formatArea(area, unitSystem)} · ${proj.building.floors.length}F`
+                              : "Blank sheet"}{" "}
+                            · {proj.messages.length} msgs
+                          </p>
+                        </button>
+                        <button
+                          type="button"
+                          title="Delete project"
+                          aria-label={`Delete ${proj.name}`}
+                          onClick={() => handleDeleteProject(proj.id)}
+                          className="shrink-0 rounded px-1.5 py-0.5 text-xs font-bold opacity-70 hover:opacity-100"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>
@@ -717,7 +805,8 @@ export function FloorplanStudio({
           <button
             type="button"
             onClick={handleExportSvg}
-            className="hidden rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-3 py-1.5 text-xs font-semibold hover:bg-[var(--pc-surface-low)] md:inline-flex"
+            disabled={!building}
+            className="hidden rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-3 py-1.5 text-xs font-semibold transition-colors hover:bg-[var(--pc-surface-low)] disabled:opacity-40 md:inline-flex"
           >
             Export SVG
           </button>
@@ -725,8 +814,8 @@ export function FloorplanStudio({
           <button
             type="button"
             onClick={handleExportDxf}
-            disabled={isExporting}
-            className="rounded-lg bg-[#1d4ed8] px-2.5 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50 sm:px-3.5"
+            disabled={!building || isExporting}
+            className="rounded-lg bg-[#1d4ed8] px-2.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-40 sm:px-3.5"
           >
             {isExporting ? "…" : "DXF"}
             <span className="hidden sm:inline">{isExporting ? "" : " Export"}</span>
@@ -736,7 +825,7 @@ export function FloorplanStudio({
             type="button"
             onClick={handleLockStudio}
             title="Lock studio & sign out"
-            className="rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-2.5 py-1.5 text-xs font-semibold text-[var(--pc-on-surface-variant)] hover:bg-[var(--pc-surface-low)] hover:text-[var(--pc-on-surface)]"
+            className="rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-2.5 py-1.5 text-xs font-semibold text-[var(--pc-on-surface-variant)] transition-colors hover:bg-[var(--pc-surface-low)] hover:text-[var(--pc-on-surface)]"
           >
             Lock
           </button>
@@ -765,16 +854,47 @@ export function FloorplanStudio({
                 Undo
               </button>
               <span className="font-mono-tabular text-[11px] text-[var(--pc-on-surface-variant)]">
-                v2.4 Spatial
+                Saved locally
               </span>
             </div>
           </div>
 
           <div className="flex-1 space-y-4 overflow-y-auto p-4">
+            {messages.length === 0 && (
+              <div className="animate-surface-enter space-y-3 rounded-xl border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] p-4">
+                <div className="space-y-1">
+                  <h2 className="font-display text-sm font-semibold">
+                    Start from a preset prompt
+                  </h2>
+                  <p className="text-xs leading-relaxed text-[var(--pc-on-surface-variant)]">
+                    Nothing is pre-drawn yet—pick a prompt below or describe your own layout so AI drafts the blueprint live.
+                  </p>
+                </div>
+                <div className="space-y-2">
+                  {PRESET_PROMPTS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={isSending}
+                      onClick={() => void sendMessage(preset.prompt)}
+                      className="w-full rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] p-2.5 text-left transition-all duration-150 hover:border-[var(--pc-primary)] hover:shadow-xs disabled:opacity-50"
+                    >
+                      <p className="font-display text-xs font-semibold text-[var(--pc-on-surface)]">
+                        {preset.title}
+                      </p>
+                      <p className="font-mono-tabular text-[11px] text-[var(--pc-on-surface-variant)]">
+                        {preset.summary}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {messages.map((msg) => {
               if (msg.role === "user") {
                 return (
-                  <div key={msg.id} className="flex justify-end">
+                  <div key={msg.id} className="animate-surface-enter flex justify-end">
                     <div className="max-w-[88%] rounded-xl border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] px-3.5 py-2.5 text-sm leading-relaxed">
                       {msg.text}
                     </div>
@@ -789,7 +909,7 @@ export function FloorplanStudio({
                 : 0;
 
               return (
-                <div key={msg.id} className="space-y-2.5">
+                <div key={msg.id} className="animate-surface-enter space-y-2.5">
                   <div className="flex items-start gap-2.5">
                     <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--pc-secondary-container)] text-[11px] font-bold text-[var(--pc-on-secondary-container)]">
                       AI
@@ -800,12 +920,12 @@ export function FloorplanStudio({
                       </p>
                       {msg.mode && (
                         <p className="font-mono-tabular text-[10px] uppercase tracking-wider text-[var(--pc-on-surface-variant)]">
-                          {msg.mode === "openai" ? "OpenAI SDK · Preserved" : "Local Fallback"}
+                          {msg.mode === "openai" ? "OpenAI SDK · Saved" : "Local Fallback · Saved"}
                         </p>
                       )}
 
                       {snap && (
-                        <article className="space-y-2.5 rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] p-3">
+                        <article className="animate-surface-enter space-y-2.5 rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] p-3">
                           <header className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
                               <h3 className="font-display truncate text-sm font-semibold">
@@ -816,7 +936,7 @@ export function FloorplanStudio({
                               </p>
                             </div>
                             <span className="shrink-0 rounded-full bg-[var(--pc-secondary-container)] px-2 py-0.5 text-[11px] font-semibold text-[var(--pc-on-secondary-container)]">
-                              On canvas
+                              Built
                             </span>
                           </header>
 
@@ -868,15 +988,6 @@ export function FloorplanStudio({
                             >
                               Restore
                             </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                loadPreset(PRESET_2STOREY_BUILDING, "2-Storey House")
-                              }
-                              className="rounded border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-2.5 py-1 text-xs font-semibold hover:bg-[var(--pc-surface-high)]"
-                            >
-                              2-Storey preset
-                            </button>
                           </footer>
                         </article>
                       )}
@@ -887,7 +998,7 @@ export function FloorplanStudio({
             })}
 
             {isSending && (
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] px-3 py-2.5 text-xs">
+              <div className="animate-surface-enter flex items-center justify-between gap-2 rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] px-3 py-2.5 text-xs">
                 <span className="font-medium text-[var(--pc-on-surface-variant)]">
                   Drafting blueprint changes…
                 </span>
@@ -906,24 +1017,26 @@ export function FloorplanStudio({
 
           {/* Sticky Bottom Prompt Composer */}
           <div className="sticky bottom-0 border-t border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] p-3">
-            <div className="mb-2 flex flex-wrap gap-1.5">
-              {EXAMPLE_PROMPTS.map((prompt) => (
-                <button
-                  key={prompt}
-                  type="button"
-                  disabled={isSending}
-                  onClick={() => void sendMessage(prompt)}
-                  className="rounded-full border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] px-2.5 py-1 text-xs font-semibold text-[var(--pc-on-surface)] hover:border-[var(--pc-primary)] disabled:opacity-50"
-                >
-                  {prompt}
-                </button>
-              ))}
-            </div>
+            {building && (
+              <div className="mb-2 flex flex-wrap gap-1.5">
+                {FOLLOWUP_CHIPS.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    disabled={isSending}
+                    onClick={() => void sendMessage(prompt)}
+                    className="rounded-full border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] px-2.5 py-1 text-xs font-semibold text-[var(--pc-on-surface)] transition-colors hover:border-[var(--pc-primary)] disabled:opacity-50"
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+            )}
 
             <form
               ref={formRef}
               onSubmit={handleFormSubmit}
-              className="space-y-2 rounded-xl border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] p-3 focus-within:border-[var(--pc-primary)]"
+              className="space-y-2 rounded-xl border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] p-3 transition-colors focus-within:border-[var(--pc-primary)]"
             >
               <label htmlFor="prompt-input" className="sr-only">
                 Describe a floorplan or edit
@@ -935,7 +1048,11 @@ export function FloorplanStudio({
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder="Describe rooms, new floors, columns, or edits..."
+                placeholder={
+                  building
+                    ? "Ask to add a 2nd floor, columns, rooms, or edits..."
+                    : "Describe a floorplan to build from scratch..."
+                }
                 className="w-full resize-none border-0 bg-transparent p-0 text-sm text-[var(--pc-on-surface)] placeholder:text-[var(--pc-on-surface-variant)] focus:outline-none"
               />
               <div className="flex items-center justify-between gap-2 pt-1">
@@ -945,7 +1062,7 @@ export function FloorplanStudio({
                 <button
                   type="submit"
                   disabled={isSending || !input.trim()}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#1d4ed8] px-3.5 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#1d4ed8] px-3.5 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
                 >
                   <span>{isSending ? "Drafting…" : "Generate ↑"}</span>
                 </button>
@@ -954,30 +1071,116 @@ export function FloorplanStudio({
           </div>
         </aside>
 
-        {/* Interactive Blueprint Canvas */}
+        {/* Right Canvas Area (Blank Drafting Sheet OR Live Interactive Blueprint) */}
         <main
           className={`${
             mobileTab === "canvas" ? "flex" : "hidden"
-          } min-h-0 min-w-0 flex-1 lg:flex`}
+          } relative min-h-0 min-w-0 flex-1 lg:flex`}
         >
-          <FloorplanCanvas
-            building={building}
-            workspaceMode={workspaceMode}
-            unitSystem={unitSystem}
-            onToggleUnit={() => setUnitSystem((u) => (u === "m" ? "ft" : "m"))}
-            onCycleMode={() =>
-              setWorkspaceMode((m) => (m === "cad" ? "studio" : "cad"))
-            }
-            activeFloorId={activeFloorId}
-            onSelectFloor={setActiveFloorId}
-            onDuplicateFloor={handleDuplicateFloor}
-            onDeleteFloor={handleDeleteFloor}
-            selectedRoom={selectedRoom}
-            onSelectRoom={setSelectedRoom}
-            onRenameRoom={handleRenameRoom}
-            onEditRoomInChat={handleEditRoomInChat}
-            svgRef={svgRef}
-          />
+          {building ? (
+            <div
+              key={activeProjectId}
+              className="animate-surface-enter flex h-full w-full min-w-0"
+            >
+              <FloorplanCanvas
+                building={building}
+                workspaceMode={workspaceMode}
+                unitSystem={unitSystem}
+                onToggleUnit={() => setUnitSystem((u) => (u === "m" ? "ft" : "m"))}
+                onCycleMode={() =>
+                  setWorkspaceMode((m) => (m === "cad" ? "studio" : "cad"))
+                }
+                activeFloorId={activeFloorId}
+                onSelectFloor={setActiveFloorId}
+                onDuplicateFloor={handleDuplicateFloor}
+                onDeleteFloor={handleDeleteFloor}
+                selectedRoom={selectedRoom}
+                onSelectRoom={setSelectedRoom}
+                onRenameRoom={handleRenameRoom}
+                onEditRoomInChat={handleEditRoomInChat}
+                svgRef={svgRef}
+              />
+            </div>
+          ) : (
+            <div
+              className={`animate-surface-enter flex h-full w-full flex-col items-center justify-center p-6 ${
+                workspaceMode === "cad" ? "bg-[#060e1a] text-slate-100" : "canvas-dot-grid"
+              }`}
+            >
+              <div
+                className={`w-full max-w-xl rounded-2xl border p-6 shadow-sm ${
+                  workspaceMode === "cad"
+                    ? "border-[#1f3352] bg-[#091526]"
+                    : "border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)]"
+                }`}
+              >
+                <span className="font-mono-tabular inline-block rounded-full bg-[var(--pc-secondary-container)] px-3 py-1 text-[11px] font-semibold text-[var(--pc-on-secondary-container)]">
+                  Blank Drafting Sheet
+                </span>
+                <h2 className="font-display mt-3 text-xl font-semibold">
+                  Let AI build your CAD floorplan
+                </h2>
+                <p
+                  className={`mt-1 text-sm ${
+                    workspaceMode === "cad"
+                      ? "text-slate-300"
+                      : "text-[var(--pc-on-surface-variant)]"
+                  }`}
+                >
+                  Choose a preset prompt below or type your own requirements in chat. Your conversation and generated DXF are saved automatically in this browser.
+                </p>
+
+                <div className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {PRESET_PROMPTS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={isSending}
+                      onClick={() => {
+                        setMobileTab("chat");
+                        void sendMessage(preset.prompt);
+                      }}
+                      className={`rounded-xl border p-3 text-left transition-all duration-150 hover:border-[#0ea5e9] disabled:opacity-50 ${
+                        workspaceMode === "cad"
+                          ? "border-[#1f3352] bg-[#0d1d33] hover:bg-[#132946]"
+                          : "border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] hover:bg-[var(--pc-surface-lowest)]"
+                      }`}
+                    >
+                      <p className="font-display text-xs font-semibold">
+                        {preset.title}
+                      </p>
+                      <p
+                        className={`font-mono-tabular mt-0.5 text-[11px] ${
+                          workspaceMode === "cad"
+                            ? "text-slate-400"
+                            : "text-[var(--pc-on-surface-variant)]"
+                        }`}
+                      >
+                        {preset.summary}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Live Drafting Scan Overlay while AI generates */}
+          {isSending && (
+            <div className="animate-surface-enter pointer-events-none absolute inset-x-0 top-14 z-20 mx-auto flex max-w-sm items-center justify-between gap-3 overflow-hidden rounded-full border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-4 py-2 shadow-md">
+              <div className="animate-draft-scan pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-[#0ea5e9]/15 to-transparent" />
+              <span className="font-mono-tabular relative text-xs font-semibold text-[var(--pc-on-surface)]">
+                AI is drafting CAD geometry…
+              </span>
+              <button
+                type="button"
+                onClick={handleCancelGeneration}
+                className="pointer-events-auto relative rounded-full bg-[#fef2f2] px-2.5 py-0.5 text-[11px] font-semibold text-[#dc2626]"
+              >
+                Stop
+              </button>
+            </div>
+          )}
         </main>
       </div>
     </div>

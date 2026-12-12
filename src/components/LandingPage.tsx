@@ -304,7 +304,7 @@ export function LandingPage() {
             </div>
 
             {/* Right Column: Live Workspace Preview Card */}
-            <div className="lg:col-span-6">
+            <div className="animate-surface-enter lg:col-span-6">
               <div className="overflow-hidden rounded-xl border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] shadow-xs">
                 <div className="flex items-center justify-between gap-2 border-b border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] px-4 py-3">
                   <span className="font-display text-sm font-semibold">

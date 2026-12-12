@@ -148,7 +148,7 @@ function makeUpperFloorFromBase(base: FloorLevel, floorNum: number): FloorLevel 
 
 export function applyLocalEdit(
   message: string,
-  current: BuildingPlan,
+  current: BuildingPlan | null,
   activeFloorId?: string
 ): { reply: string; building: BuildingPlan } {
   const q = message.trim();
@@ -156,8 +156,29 @@ export function applyLocalEdit(
 
   if (/\b(2[- ]?storey|two[- ]?storey|2[- ]?story|two[- ]?story)\b/.test(lower)) {
     return {
-      reply: `Loaded the Proposed Two-Storey House preset (${PRESET_2STOREY_BUILDING.floors.length} floors, 144.0 m² total).`,
+      reply: `Built the Proposed Two-Storey House plan (${PRESET_2STOREY_BUILDING.floors.length} floors, 144.0 m² total).`,
       building: structuredClone(PRESET_2STOREY_BUILDING),
+    };
+  }
+
+  if (/\b(studio|1[- ]?bed|one bedroom)\b/.test(lower)) {
+    return {
+      reply: `Built the Compact 1-Bed Studio plan (8.0m × 6.0m).`,
+      building: structuredClone(PRESET_1BR_BUILDING),
+    };
+  }
+
+  if (/\b(office|workspace|conference)\b/.test(lower)) {
+    return {
+      reply: `Built the Small Studio Office plan (12.0m × 8.0m).`,
+      building: structuredClone(PRESET_OFFICE_BUILDING),
+    };
+  }
+
+  if (!current) {
+    return {
+      reply: `Built the Oakridge 2-Bed Loft plan (11.0m × 8.0m) with structural grid, columns, tie beams, and fixtures.`,
+      building: structuredClone(PRESET_2BR_BUILDING),
     };
   }
 
@@ -171,20 +192,6 @@ export function applyLocalEdit(
         ...current,
         floors: [...current.floors, newFloor],
       },
-    };
-  }
-
-  if (/\b(studio|1[- ]?bed|one bedroom)\b/.test(lower)) {
-    return {
-      reply: `Loaded the Compact 1-Bed Studio preset (8.0m × 6.0m).`,
-      building: structuredClone(PRESET_1BR_BUILDING),
-    };
-  }
-
-  if (/\b(office|workspace|conference)\b/.test(lower)) {
-    return {
-      reply: `Loaded the Small Studio Office preset (12.0m × 8.0m).`,
-      building: structuredClone(PRESET_OFFICE_BUILDING),
     };
   }
 

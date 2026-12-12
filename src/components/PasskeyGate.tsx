@@ -45,7 +45,7 @@ export function PasskeyGate({ nextPath }: PasskeyGateProps) {
 
   return (
     <div className="canvas-dot-grid flex min-h-dvh flex-col items-center justify-center px-4 py-12 text-[var(--pc-on-surface)]">
-      <div className="w-full max-w-md rounded-xl border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] p-6 shadow-sm sm:p-8">
+      <div className="animate-surface-enter w-full max-w-md rounded-xl border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] p-6 shadow-sm sm:p-8">
         <div className="mb-6 flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[#1d4ed8] font-display text-sm font-bold text-white">
             PC

@@ -307,6 +307,45 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
         let buffer = "";
         let finalReply = "";
         let proposedPlan: BuildingDesignPlan | undefined;
+        let receivedDone = false;
+
+        const processBlock = (block: string) => {
+          let eventName = "message";
+          let dataStr = "";
+          for (const line of block.split("\n")) {
+            if (line.startsWith(":")) continue;
+            if (line.startsWith("event:")) eventName = line.slice(6).trim();
+            else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+          }
+          if (!dataStr) return;
+          const payload = JSON.parse(dataStr);
+
+          if (eventName === "status") {
+            setLiveStatus(payload.text || "");
+          } else if (eventName === "tool") {
+            const entry: StoredToolLog = {
+              name: payload.name,
+              summary: payload.summary,
+              ok: Boolean(payload.ok),
+            };
+            collectedTools.push(entry);
+            setLiveTools([...collectedTools]);
+          } else if (eventName === "doc") {
+            latestDoc = payload.doc;
+            latestMemory = payload.memory;
+            commitDoc(latestDoc, latestMemory, false);
+          } else if (eventName === "plan") {
+            proposedPlan = payload.plan;
+          } else if (eventName === "done") {
+            receivedDone = true;
+            finalReply = payload.reply || "";
+            if (payload.doc) latestDoc = payload.doc;
+            if (payload.memory) latestMemory = payload.memory;
+            if (payload.plan) proposedPlan = payload.plan;
+          } else if (eventName === "error") {
+            throw new Error(payload.message || "CAD agent error.");
+          }
+        };
 
         while (true) {
           const { done, value } = await reader.read();
@@ -315,52 +354,27 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
 
           const parts = buffer.split("\n\n");
           buffer = parts.pop() ?? "";
-
-          for (const block of parts) {
-            let eventName = "message";
-            let dataStr = "";
-            for (const line of block.split("\n")) {
-              if (line.startsWith("event:")) eventName = line.slice(6).trim();
-              else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
-            }
-            if (!dataStr) continue;
-            const payload = JSON.parse(dataStr);
-
-            if (eventName === "status") {
-              setLiveStatus(payload.text || "");
-            } else if (eventName === "tool") {
-              const entry: StoredToolLog = {
-                name: payload.name,
-                summary: payload.summary,
-                ok: Boolean(payload.ok),
-              };
-              collectedTools.push(entry);
-              setLiveTools([...collectedTools]);
-            } else if (eventName === "doc") {
-              latestDoc = payload.doc;
-              latestMemory = payload.memory;
-              // Live update canvas without flooding undo stack on every sub-step
-              commitDoc(latestDoc, latestMemory, false);
-            } else if (eventName === "plan") {
-              proposedPlan = payload.plan;
-            } else if (eventName === "done") {
-              finalReply = payload.reply || "CAD blueprint updated.";
-              if (payload.doc) latestDoc = payload.doc;
-              if (payload.memory) latestMemory = payload.memory;
-              if (payload.plan) proposedPlan = payload.plan;
-            } else if (eventName === "error") {
-              throw new Error(payload.message || "CAD agent error.");
-            }
-          }
+          for (const block of parts) processBlock(block);
         }
+        if (buffer.trim()) processBlock(buffer);
 
-        // Push final state onto undo stack
-        commitDoc(latestDoc, latestMemory, true);
+        if (!receivedDone) {
+          if (collectedTools.length > 0) {
+            commitDoc(latestDoc, latestMemory, true);
+            finalReply = "Connection ended early, but partial CAD updates were saved.";
+          } else {
+            throw new Error(
+              "Connection closed before the AI finished drafting (server timeout). Please retry."
+            );
+          }
+        } else {
+          commitDoc(latestDoc, latestMemory, true);
+        }
 
         const aiMsg: StoredChatMessage = {
           id: `a-${Date.now()}`,
           role: "assistant",
-          text: finalReply || "CAD blueprint updated.",
+          text: finalReply || "CAD updates applied.",
           ...(collectedTools.length > 0 ? { tools: collectedTools } : {}),
           ...(proposedPlan ? { plan: proposedPlan } : {}),
           snapshot: structuredClone(latestDoc),

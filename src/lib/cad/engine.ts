@@ -1136,6 +1136,30 @@ export function auditGeometry(doc: CadDocument): GeometryIssue[] {
         }
       }
     }
+
+    // 3b. Fixtures/stairs extending outside exterior wall footprint
+    const extWalls = walls.filter((w) => w.kind === "exterior");
+    if (extWalls.length >= 2) {
+      const minX = Math.min(...extWalls.flatMap((w) => [w.x1, w.x2])) - 0.12;
+      const maxX = Math.max(...extWalls.flatMap((w) => [w.x1, w.x2])) + 0.12;
+      const minY = Math.min(...extWalls.flatMap((w) => [w.y1, w.y2])) - 0.12;
+      const maxY = Math.max(...extWalls.flatMap((w) => [w.y1, w.y2])) + 0.12;
+      for (const fx of fixtures) {
+        if (
+          fx.x < minX ||
+          fx.y < minY ||
+          fx.x + fx.width > maxX ||
+          fx.y + fx.height > maxY
+        ) {
+          issues.push({
+            severity: "warning",
+            floorId: floor.id,
+            handles: [fx.handle],
+            message: `Fixture #${fx.handle} (${fx.kind}) extends outside exterior walls (${minX.toFixed(1)}..${maxX.toFixed(1)}, ${minY.toFixed(1)}..${maxY.toFixed(1)}).`,
+          });
+        }
+      }
+    }
   }
 
   // 4. Multi-storey vertical stair alignment check (advisory)

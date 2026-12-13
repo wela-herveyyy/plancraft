@@ -1,5 +1,9 @@
 import OpenAI from "openai";
-import type { ChatCompletionMessageParam, ChatCompletionTool } from "openai/resources/chat/completions";
+import type {
+  ChatCompletionMessageParam,
+  ChatCompletionMessageToolCall,
+  ChatCompletionTool,
+} from "openai/resources/chat/completions";
 import { NextResponse } from "next/server";
 import {
   auditGeometry,
@@ -21,13 +25,44 @@ export const maxDuration = 120;
 
 const DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
 
+const VALID_CAD_COMMANDS = [
+  "new_drawing",
+  "set_title",
+  "add_floor",
+  "set_active_floor",
+  "delete_floor",
+  "clear_floor",
+  "layer",
+  "wall",
+  "door",
+  "window",
+  "passage",
+  "room",
+  "column",
+  "beam",
+  "slab",
+  "grid",
+  "stairs",
+  "fixture",
+  "dim",
+  "line",
+  "polyline",
+  "rect",
+  "circle",
+  "arc",
+  "text",
+  "hatch",
+  "move",
+  "erase",
+] as const;
+
 const CAD_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
       name: "execute_commands",
       description:
-        "Execute one or more CAD commands on the active drawing. Supports architectural commands (new_drawing, set_title, add_floor, set_active_floor, delete_floor, clear_floor, layer, wall, door, window, passage, room, column, beam, slab, grid, stairs, fixture, dim) and raw 2D CAD primitives (line, polyline, rect, circle, arc, text, hatch, move, erase). Batch related commands together for speed.",
+        "Execute a batch of CAD commands on the drawing. ONLY use valid `cmd` values from the enum. Assign explicit `handle` strings (e.g. 'w-south', 'st-1') so doors/windows can reference wallHandle in the same batch, and so you can move/erase entities later.",
       parameters: {
         type: "object",
         properties: {
@@ -36,7 +71,7 @@ const CAD_TOOLS: ChatCompletionTool[] = [
             items: {
               type: "object",
               properties: {
-                cmd: { type: "string" },
+                cmd: { type: "string", enum: [...VALID_CAD_COMMANDS] },
                 floorId: { type: "string" },
                 params: { type: "object", additionalProperties: true },
               },
@@ -53,7 +88,7 @@ const CAD_TOOLS: ChatCompletionTool[] = [
     function: {
       name: "run_cli_script",
       description:
-        "Run a multi-line AutoCAD/CADcraft-style CLI script (WALL, DOOR, WINDOW, PASSAGE, ROOM, COLUMN, BEAM, STAIR, FIXTURE, LINE, RECT, CIRCLE, TEXT, DIM, MOVE, ERASE, FLOOR ADD, CLEAR).",
+        "Run a multi-line AutoCAD/CADcraft CLI script (WALL, DOOR, WINDOW, PASSAGE, ROOM, COLUMN, BEAM, STAIR, FIXTURE, LINE, RECT, CIRCLE, TEXT, DIM, MOVE, ERASE, FLOOR ADD, CLEAR).",
       parameters: {
         type: "object",
         properties: {
@@ -69,7 +104,7 @@ const CAD_TOOLS: ChatCompletionTool[] = [
     function: {
       name: "inspect_drawing",
       description:
-        "Inspect the current CAD document: floors, walls, openings, rooms, columns, fixtures, entity handles, and spatial anchors (stair shaft, column grid, wet zones).",
+        "Inspect all floors, entity handles, coordinates, and spatial anchors when you need more detail than the compact prompt summary.",
       parameters: {
         type: "object",
         properties: {
@@ -83,7 +118,7 @@ const CAD_TOOLS: ChatCompletionTool[] = [
     function: {
       name: "audit_geometry",
       description:
-        "Run an advisory geometry check for overlapping openings, columns inside door swings, overlapping fixtures, or unaligned multi-storey stairs. Returns warnings so you can decide what to fix.",
+        "Check for overlapping openings, columns inside doors, overlapping fixtures, fixtures sticking outside exterior walls, or unaligned multi-storey stairs.",
       parameters: {
         type: "object",
         properties: {},
@@ -95,67 +130,62 @@ const CAD_TOOLS: ChatCompletionTool[] = [
     function: {
       name: "save_project_memory",
       description:
-        "Save persistent architectural memory for this project (design intent, structural strategy, stair shaft strategy, planned future floors, or user preferences) so future turns—such as adding Floor 2, 3, or N—stay coherent.",
+        "Save persistent project memory (design summary & notes) so future floors (Floor 2..N) stay coherent.",
       parameters: {
         type: "object",
         properties: {
           summary: { type: "string" },
-          notes: {
-            type: "array",
-            items: { type: "string" },
-          },
+          notes: { type: "array", items: { type: "string" } },
         },
       },
     },
   },
 ];
 
-function buildSystemPrompt(doc: CadDocument, memory: ProjectMemory, approvedPlan?: BuildingDesignPlan): string {
+function buildSystemPrompt(
+  doc: CadDocument,
+  memory: ProjectMemory,
+  approvedPlan?: BuildingDesignPlan
+): string {
   const anchors = memory.anchors;
-  const memoryBlock = JSON.stringify(
-    {
-      summary: memory.summary || "(none yet)",
-      notes: memory.notes,
-      footprint: anchors.footprint,
-      gridX: anchors.gridX,
-      gridY: anchors.gridY,
-      columnCount: anchors.columnPoints.length,
-      stairs: anchors.stairs,
-      wetZones: anchors.wetZones,
-      floors: anchors.floorSummaries,
-    },
-    null,
-    2
-  );
+  const currentFloors = inspectDrawing(doc).floors;
 
   return `You are PlanCraft CAD Agent — an expert architect and AutoCAD/CADcraft drafter operating a live 2D CAD engine via tools.
 
 COORDINATE SYSTEM:
-- Units: metres (m), right-handed Cartesian (x right, y up, origin 0,0 at bottom-left of each floor).
-- Exterior walls typically sit along y=0.1 (south), y=H-0.1 (north), x=0.1 (west), x=W-0.1 (east) with thickness=0.20; interior partitions use thickness=0.12.
-- Every entity gets a handle (e.g. W1, O2, R3, C4, F5, L6) you can reference in door/window wallHandle, move, or erase.
+- Metres (m), right-handed (x right, y up, origin 0,0 at bottom-left of each floor).
+- Exterior walls along y=0.1 (south), y=H-0.1 (north), x=0.1 (west), x=W-0.1 (east), thickness=0.20; interior walls thickness=0.12.
+- Keep ALL rooms, stairs, and fixtures strictly INSIDE the exterior walls (0.2 <= x, x+width <= W-0.2, 0.2 <= y, y+height <= H-0.2).
 
-WORKFLOW (LIKE CADCRAFT MCP):
-1. You have full creative architectural freedom. Design realistic, well-proportioned spaces using architectural commands AND/OR raw 2D CAD primitives (line, polyline, rect, circle, arc, text, hatch, dim) whenever custom geometry helps.
-2. Batch commands cleanly in execute_commands (e.g., first structure + walls + openings, then rooms + stairs + plumbing + furniture + dimensions).
-3. For doors/windows, pass the exact wallHandle returned by your wall commands (or assign explicit handles like "w-south", "w-north", "w-bed1" in wall params so you can attach openings in the same batch!).
-4. After drafting, call audit_geometry (and inspect_drawing if needed) to review your work and fix any real issues by handle with move/erase/execute_commands.
-5. Call save_project_memory whenever you establish or update the building's design concept, stair shaft location, structural grid, or planned upper floors.
+COMMAND PARAMS CHEATSHEET (for execute_commands):
+- new_drawing: { title, width, height, levelName }
+- add_floor: { id?, levelName, width?, height?, elevation?, copyStructure?: true }
+- clear_floor: { width?, height?, levelName? }
+- wall: { handle?, x1, y1, x2, y2, kind: "exterior"|"interior", thickness? }
+- door: { handle?, wallHandle, offset, width, swing: "in-left"|"in-right"|"out-left"|"out-right" }
+- window: { handle?, wallHandle, offset, width }
+- passage: { handle?, wallHandle, offset, width }
+- room: { handle?, name, x, y, width, height }
+- column: { handle?, x, y, width?, depth?, label? }
+- beam: { handle?, x1, y1, x2, y2, width? }
+- slab: { handle?, x, y, width, height, thicknessMm?, label? }
+- grid: { handle?, orientation: "x"|"y", pos, label }
+- stairs: { handle?, x, y, width, height, layout: "u-shape"|"straight", direction: "up"|"down", underLabel? }
+- fixture: { handle?, kind: "bed"|"sofa"|"dining"|"desk"|"kitchen-counter"|"stove"|"sink"|"fridge"|"toilet"|"shower"|"tub"|"wardrobe", x, y, width, height, label? }
+- Raw 2D CAD: line, polyline, rect, circle, arc, text, hatch, dim, move ({ handles, dx, dy }), erase ({ handles }).
 
-MULTI-FLOOR MEMORY & CONTINUITY:
-- When adding Floor 2, Floor 3, ..., Floor N later:
-  - Call add_floor with copyStructure: true (or match the exact gridX/gridY/columnPoints from Project Memory below).
-  - Align the upper floor's stair shaft directly over Floor 1's stair coordinates (from Project Memory \`stairs\`) and set direction="down" on the top floor (or "up"/"down" appropriately for intermediate floors).
-  - Stack bathrooms/kitchens near \`wetZones\` when practical for plumbing risers.
-  - Do NOT erase existing floors unless the user asks to start over or redesign from scratch.
+RULES FOR SPEED & RELIABILITY:
+- Execute your changes in 1 comprehensive execute_commands batch whenever possible (don't waste a turn calling inspect_drawing first—the current drawing entities are already provided below!).
+- When fixing or modifying an existing floor, use erase/move/wall/door/room/stairs on the exact handles listed below, or clear_floor + redraw if restructuring the whole floor.
+- When adding Floor 2..N, call add_floor with copyStructure: true and align stairs directly over Floor 1's stair shaft from Project Memory.
+- After modifying the drawing, briefly confirm what you changed.
 
-CURRENT PROJECT MEMORY & SPATIAL ANCHORS:
-${memoryBlock}
+PROJECT MEMORY:
+${JSON.stringify({ summary: memory.summary, notes: memory.notes, anchors }, null, 2)}
 
-ACTIVE FLOOR: ${doc.activeFloorId}
-${approvedPlan ? `\nAPPROVED ARCHITECTURAL PLAN TO BUILD:\n${JSON.stringify(approvedPlan, null, 2)}` : ""}
-
-When finished drafting and verifying, reply concisely summarizing what you built or updated (include key dimensions, rooms, and stair/column alignment).`;
+CURRENT DRAWING STATE (ACTIVE FLOOR: ${doc.activeFloorId}):
+${JSON.stringify(currentFloors)}
+${approvedPlan ? `\nAPPROVED PLAN:\n${JSON.stringify(approvedPlan)}` : ""}`;
 }
 
 const PLAN_SYSTEM_PROMPT = `You are PlanCraft Architect. Return ONLY valid JSON (no markdown fences) proposing a structured multi-floor architectural plan matching:
@@ -199,6 +229,85 @@ function summarizeCommands(commands: CadCommandInput[]): string {
     .join(", ");
 }
 
+/**
+ * Streams one chat completion turn with `stream: true` while emitting live SSE
+ * heartbeats/progress so Vercel never kills an idle connection.
+ */
+async function streamCompletionTurn(
+  client: OpenAI,
+  params: {
+    model: string;
+    messages: ChatCompletionMessageParam[];
+    tools: ChatCompletionTool[];
+    toolChoice: "auto" | "required";
+    onProgress: (text: string) => void;
+  }
+): Promise<{ content: string; toolCalls: ChatCompletionMessageToolCall[] }> {
+  const completionStream = await client.chat.completions.create({
+    model: params.model,
+    temperature: 0.2,
+    stream: true,
+    tools: params.tools,
+    tool_choice: params.toolChoice,
+    messages: params.messages,
+  });
+
+  let content = "";
+  let reasoningChars = 0;
+  let lastEmit = 0;
+  const tcMap = new Map<
+    number,
+    { id: string; name: string; arguments: string }
+  >();
+
+  for await (const chunk of completionStream) {
+    const delta = chunk.choices[0]?.delta as
+      | (typeof chunk.choices[0]["delta"] & { reasoning_content?: string; reasoning?: string })
+      | undefined;
+    if (!delta) continue;
+
+    if (typeof delta.reasoning_content === "string") reasoningChars += delta.reasoning_content.length;
+    if (typeof delta.reasoning === "string") reasoningChars += delta.reasoning.length;
+    if (typeof delta.content === "string") content += delta.content;
+
+    if (Array.isArray(delta.tool_calls)) {
+      for (const tc of delta.tool_calls) {
+        const idx = tc.index ?? 0;
+        const cur = tcMap.get(idx) ?? { id: tc.id || `call_${idx}`, name: "", arguments: "" };
+        if (tc.id) cur.id = tc.id;
+        if (tc.function?.name) cur.name += tc.function.name;
+        if (tc.function?.arguments) cur.arguments += tc.function.arguments;
+        tcMap.set(idx, cur);
+      }
+    }
+
+    const now = Date.now();
+    if (now - lastEmit > 700) {
+      lastEmit = now;
+      if (tcMap.size > 0) {
+        const first = [...tcMap.values()][0];
+        const argKb = (first.arguments.length / 1000).toFixed(1);
+        params.onProgress(`Drafting ${first.name || "CAD commands"} (${argKb}k chars)…`);
+      } else if (reasoningChars > 0) {
+        params.onProgress(`Reasoning through layout (${(reasoningChars / 1000).toFixed(1)}k chars)…`);
+      } else if (content.length > 0) {
+        params.onProgress("Writing summary…");
+      }
+    }
+  }
+
+  const toolCalls: ChatCompletionMessageToolCall[] = [...tcMap.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .filter(([, v]) => Boolean(v.name))
+    .map(([, v]) => ({
+      id: v.id,
+      type: "function" as const,
+      function: { name: v.name, arguments: v.arguments },
+    }));
+
+  return { content: content.trim(), toolCalls };
+}
+
 export async function POST(req: Request) {
   const client = getOpenAIClient();
   if (!client) {
@@ -232,7 +341,7 @@ export async function POST(req: Request) {
   const message =
     rawMessage ||
     (images.length > 0
-      ? "Analyze the attached reference image(s) and draft a matching CAD floorplan."
+      ? "Analyze the attached reference image(s) and fix or draft the matching CAD floorplan."
       : "");
   if (!message) {
     return NextResponse.json({ error: "Message or image is required." }, { status: 400 });
@@ -252,8 +361,16 @@ export async function POST(req: Request) {
         controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
       };
 
+      // Keepalive comment every 8s so proxies/Vercel never close an active stream
+      const keepalive = setInterval(() => {
+        try {
+          controller.enqueue(encoder.encode(`: ping\n\n`));
+        } catch {
+          // ignore if already closed
+        }
+      }, 8000);
+
       try {
-        // Optional Plan-First phase
         if (phase === "plan") {
           send("status", { text: "Drafting architectural plan proposal..." });
           const completion = await client.chat.completions.create({
@@ -272,24 +389,21 @@ export async function POST(req: Request) {
           const plan = JSON.parse(cleaned) as BuildingDesignPlan;
           send("plan", { plan });
           send("done", {
-            reply: `Prepared architectural plan for **${plan.title}** (${plan.floors.length} floor${plan.floors.length > 1 ? "s" : ""}, ${plan.totalAreaSqm} m²). Review and click **Approve & Build CAD** when ready.`,
+            reply: `Prepared architectural plan for ${plan.title} (${plan.floors.length} floor${plan.floors.length > 1 ? "s" : ""}, ${plan.totalAreaSqm} m²). Review and click Approve & Build CAD when ready.`,
             doc,
             memory,
             plan,
           });
-          controller.close();
           return;
         }
 
-        // Real-time CADcraft tool-calling agent loop
-        send("status", { text: "Planning CAD layers & geometry..." });
+        send("status", { text: "Planning CAD commands..." });
 
+        // Filter out unhelpful placeholder messages from history
         const recentHistory: ChatCompletionMessageParam[] = (body.history ?? [])
-          .slice(-6)
-          .map((h) => ({
-            role: h.role,
-            content: h.text,
-          }));
+          .filter((h) => h.text && h.text !== "CAD blueprint updated.")
+          .slice(-4)
+          .map((h) => ({ role: h.role, content: h.text }));
 
         const buildUserContent = (includeImages: boolean): ChatCompletionMessageParam => {
           if (!includeImages || images.length === 0) {
@@ -313,50 +427,60 @@ export async function POST(req: Request) {
           buildUserContent(true),
         ];
 
-        const MAX_TURNS = 10;
+        const isPureQuestion =
+          /^(what|how many|tell me|explain|list|show me)\b/i.test(message) &&
+          !/\b(add|fix|move|delete|erase|draw|design|create|build|update|change|make|resize|rename|floor)\b/i.test(
+            message
+          );
+
+        const startedAt = Date.now();
+        const MAX_TURNS = 5;
         let finalReply = "";
         let visionFallbackUsed = false;
+        let executedSummaryParts: string[] = [];
 
         for (let turn = 0; turn < MAX_TURNS; turn++) {
-          let completion;
+          const toolChoice: "auto" | "required" =
+            turn === 0 && !isPureQuestion ? "required" : "auto";
+
+          let turnResult: { content: string; toolCalls: ChatCompletionMessageToolCall[] };
           try {
-            completion = await client.chat.completions.create({
+            turnResult = await streamCompletionTurn(client, {
               model,
-              temperature: 0.2,
-              tools: CAD_TOOLS,
-              tool_choice: "auto",
               messages,
+              tools: CAD_TOOLS,
+              toolChoice,
+              onProgress: (txt) => send("status", { text: txt }),
             });
           } catch (err) {
             if (!visionFallbackUsed && images.length > 0) {
               visionFallbackUsed = true;
               messages[messages.length - 1] = buildUserContent(false);
               send("status", { text: "Model rejected image input — continuing in text mode..." });
-              completion = await client.chat.completions.create({
+              turnResult = await streamCompletionTurn(client, {
                 model,
-                temperature: 0.2,
-                tools: CAD_TOOLS,
-                tool_choice: "auto",
                 messages,
+                tools: CAD_TOOLS,
+                toolChoice,
+                onProgress: (txt) => send("status", { text: txt }),
               });
             } else {
               throw err;
             }
           }
 
-          const choice = completion.choices[0];
-          const assistantMsg = choice?.message;
-          if (!assistantMsg) break;
-
-          const toolCalls = assistantMsg.tool_calls ?? [];
-          if (toolCalls.length === 0) {
-            finalReply = assistantMsg.content?.trim() || "CAD blueprint updated.";
+          if (turnResult.toolCalls.length === 0) {
+            finalReply = turnResult.content;
             break;
           }
 
-          messages.push(assistantMsg);
+          messages.push({
+            role: "assistant",
+            content: turnResult.content || null,
+            tool_calls: turnResult.toolCalls,
+          });
 
-          for (const tc of toolCalls) {
+          for (const tc of turnResult.toolCalls) {
             if (tc.type !== "function") continue;
             const fnName = tc.function.name;
             let args: Record<string, unknown> = {};
@@ -371,15 +495,17 @@ export async function POST(req: Request) {
                 ? (args.commands as CadCommandInput[])
                 : [];
               const summary = summarizeCommands(commands) || "no-op";
-              send("status", { text: `Drawing: ${summary}` });
+              send("status", { text: `Applying: ${summary}` });
               const { doc: nextDoc, results } = executeCommands(doc, commands);
               doc = nextDoc;
               memory = syncProjectMemory(memory, doc);
               const okCount = results.filter((r) => r.ok).length;
+              const failed = results.filter((r) => !r.ok);
+              executedSummaryParts.push(`${summary} (${okCount}/${results.length})`);
               send("tool", {
                 name: "execute_commands",
                 summary: `${summary} (${okCount}/${results.length} ok)`,
-                ok: okCount === results.length,
+                ok: okCount === results.length && results.length > 0,
               });
               send("doc", { doc, memory });
               messages.push({
@@ -389,7 +515,8 @@ export async function POST(req: Request) {
                   okCount,
                   total: results.length,
                   activeFloorId: doc.activeFloorId,
-                  results: results.slice(0, 60),
+                  ...(failed.length > 0 ? { errors: failed.slice(0, 15) } : {}),
+                  results: results.slice(0, 40),
                 }),
               });
             } else if (fnName === "run_cli_script") {
@@ -402,20 +529,21 @@ export async function POST(req: Request) {
               doc = nextDoc;
               memory = syncProjectMemory(memory, doc);
               const okCount = results.filter((r) => r.ok).length;
+              executedSummaryParts.push(`${summary} (${okCount}/${results.length})`);
               send("tool", {
                 name: "run_cli_script",
                 summary: `${summary} (${okCount}/${results.length} ok)`,
-                ok: okCount === results.length,
+                ok: okCount === results.length && results.length > 0,
               });
               send("doc", { doc, memory });
               messages.push({
                 role: "tool",
                 tool_call_id: tc.id,
-                content: JSON.stringify({ okCount, total: results.length, results: results.slice(0, 60) }),
+                content: JSON.stringify({ okCount, total: results.length, results: results.slice(0, 40) }),
               });
             } else if (fnName === "inspect_drawing") {
               const floorId = typeof args.floorId === "string" ? args.floorId : undefined;
-              send("status", { text: "Inspecting drawing entities & spatial anchors..." });
+              send("status", { text: "Inspecting drawing entities..." });
               const snapshot = inspectDrawing(doc, floorId);
               send("tool", {
                 name: "inspect_drawing",
@@ -428,7 +556,7 @@ export async function POST(req: Request) {
                 content: JSON.stringify(snapshot),
               });
             } else if (fnName === "audit_geometry") {
-              send("status", { text: "Auditing geometry & multi-floor alignment..." });
+              send("status", { text: "Auditing geometry & bounds..." });
               const issues = auditGeometry(doc);
               send("tool", {
                 name: "audit_geometry",
@@ -455,14 +583,14 @@ export async function POST(req: Request) {
               );
               send("tool", {
                 name: "save_project_memory",
-                summary: `Saved ${mergedNotes.length} project memory note(s)`,
+                summary: `Saved ${mergedNotes.length} note(s)`,
                 ok: true,
               });
               send("doc", { doc, memory });
               messages.push({
                 role: "tool",
                 tool_call_id: tc.id,
-                content: JSON.stringify({ saved: true, summary: memory.summary, notesCount: memory.notes.length }),
+                content: JSON.stringify({ saved: true }),
               });
             } else {
               messages.push({
@@ -472,11 +600,25 @@ export async function POST(req: Request) {
               });
             }
           }
+
+          // Finish cleanly before serverless timeout if we already executed CAD commands
+          if (executedSummaryParts.length > 0 && Date.now() - startedAt > 50_000) {
+            finalReply = `Applied CAD updates: ${executedSummaryParts.join(" · ")}.`;
+            break;
+          }
         }
 
         memory = syncProjectMemory(memory, doc);
+
+        if (!finalReply && executedSummaryParts.length === 0) {
+          send("error", {
+            message: "The AI returned no CAD commands for that request. Try specifying what to add or move.",
+          });
+          return;
+        }
+
         send("done", {
-          reply: finalReply || "CAD blueprint updated.",
+          reply: finalReply || `Applied CAD updates: ${executedSummaryParts.join(" · ")}.`,
           doc,
           memory,
         });
@@ -484,6 +626,7 @@ export async function POST(req: Request) {
         const msg = err instanceof Error ? err.message : "CAD agent failed.";
         send("error", { message: msg });
       } finally {
+        clearInterval(keepalive);
         controller.close();
       }
     },
@@ -494,6 +637,7 @@ export async function POST(req: Request) {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
       Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
     },
   });
 }

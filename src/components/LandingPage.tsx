@@ -61,25 +61,25 @@ export function LandingPage() {
   };
 
   return (
-    <div className="min-h-dvh bg-[#060a12] text-slate-100">
-      <header className="border-b border-slate-800/80 bg-[#0b1220]/90 backdrop-blur">
+    <div className="min-h-dvh bg-[var(--pc-surface)] text-[var(--pc-on-surface)]">
+      <header className="sticky top-0 z-20 border-b border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)]/90 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3">
           <div className="flex items-center gap-2.5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-md bg-sky-600 text-xs font-bold text-white">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#1d4ed8] text-xs font-bold text-white shadow-sm">
               PC
             </span>
-            <span className="font-display text-sm font-semibold tracking-tight">PlanCraft CAD</span>
+            <span className="font-display text-sm font-semibold tracking-tight">PlanCraft</span>
           </div>
           <nav className="flex items-center gap-2">
             <Link
               href="/projects"
-              className="rounded-md px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+              className="rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-3 py-1.5 text-xs font-medium text-[var(--pc-on-surface)] transition hover:bg-[var(--pc-surface-low)]"
             >
               Projects
             </Link>
             <Link
               href="/studio"
-              className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1d4ed8] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:opacity-95"
             >
               Open Studio
               <FiArrowRight className="h-3.5 w-3.5" />
@@ -90,17 +90,18 @@ export function LandingPage() {
 
       <main className="mx-auto max-w-6xl px-4 py-12 lg:py-16">
         <div className="grid items-center gap-10 lg:grid-cols-2">
-          <div className="space-y-6">
-            <span className="font-mono-tabular inline-flex items-center gap-2 rounded-full border border-sky-500/30 bg-sky-500/10 px-3 py-1 text-[11px] font-medium text-sky-300">
+          <div className="animate-surface-enter space-y-6">
+            <span className="font-mono-tabular inline-flex items-center gap-2 rounded-full border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] px-3 py-1 text-[11px] font-medium text-[var(--pc-primary)]">
               CADcraft-Style AI Agent · Live SSE Drafting · Clean DXF
             </span>
-            <h1 className="font-display text-3xl font-bold tracking-tight text-white sm:text-5xl">
+            <h1 className="font-display text-3xl font-bold tracking-tight sm:text-5xl">
               Describe a building. Watch real CAD draft live.
             </h1>
-            <p className="max-w-xl text-sm leading-relaxed text-slate-400 sm:text-base">
+            <p className="max-w-xl text-sm leading-relaxed text-[var(--pc-on-surface-variant)] sm:text-base">
               PlanCraft pairs a pure TypeScript CAD engine (entity handles, AutoCAD layers, live
               CLI command bar, multi-floor spatial memory) with a tool-calling AI architect that
-              drafts, inspects, and exports clean multi-layer <code className="text-sky-300">.dxf</code> files.
+              drafts, visually inspects, and exports clean multi-layer{" "}
+              <code className="font-mono-tabular text-[var(--pc-primary)]">.dxf</code> files.
             </p>
 
             <form onSubmit={handleSubmit} className="flex flex-col gap-2 sm:flex-row">
@@ -109,11 +110,11 @@ export function LandingPage() {
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 placeholder="e.g. Design Floor 1 of an 8m × 9m 2-storey house with a U-stair..."
-                className="flex-1 rounded-lg border border-slate-700 bg-[#0b1220] px-3.5 py-2.5 text-sm text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+                className="flex-1 rounded-xl border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-4 py-3 text-sm text-[var(--pc-on-surface)] placeholder-[var(--pc-on-surface-variant)] focus:border-[#0ea5e9] focus:outline-none"
               />
               <button
                 type="submit"
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-sky-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-sky-500"
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1d4ed8] px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:opacity-95"
               >
                 Start Drafting
                 <FiArrowRight className="h-4 w-4" />
@@ -129,89 +130,99 @@ export function LandingPage() {
               ].map((item) => (
                 <div
                   key={item.label}
-                  className="flex items-center gap-2 rounded-lg border border-slate-800 bg-[#0b1220] px-3 py-2 text-xs text-slate-300"
+                  className="flex items-center gap-2 rounded-xl border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-3 py-2.5 text-xs font-medium text-[var(--pc-on-surface)]"
                 >
-                  <item.icon className="h-3.5 w-3.5 text-sky-400" />
+                  <item.icon className="h-3.5 w-3.5 shrink-0 text-[#0ea5e9]" />
                   <span>{item.label}</span>
                 </div>
               ))}
             </div>
           </div>
 
-          {/* Live Compiled Blueprint Preview */}
-          <div className="rounded-2xl border border-slate-800 bg-[#080d18] p-4 shadow-2xl">
-            <div className="mb-2 flex items-center justify-between text-[11px] text-slate-400">
-              <span className="font-mono-tabular text-sky-300">LIVE ENGINE PREVIEW</span>
+          {/* Stitch Canvas Blueprint Preview Card */}
+          <div className="animate-surface-enter rounded-2xl border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] p-4 shadow-lg">
+            <div className="mb-3 flex items-center justify-between text-[11px] text-[var(--pc-on-surface-variant)]">
+              <span className="font-mono-tabular rounded-full bg-[var(--pc-secondary-container)] px-2.5 py-0.5 font-semibold text-[var(--pc-on-secondary-container)]">
+                LIVE ENGINE PREVIEW
+              </span>
               <span className="font-mono-tabular">11.0m × 8.0m · 88.0 m²</span>
             </div>
-            <svg viewBox={viewBox} className="h-auto w-full select-none">
-              <g transform="scale(1, -1)">
-                {floor.polys.map((poly, i) => (
-                  <polygon
-                    key={`p-${i}`}
-                    points={poly.points.map(([x, y]) => `${x},${y}`).join(" ")}
-                    fill={poly.fill || "none"}
-                    stroke={
-                      poly.layer === "S-COLS"
-                        ? "#f87171"
-                        : poly.layer === "A-PLMB"
-                          ? "#22d3ee"
+            <div className="canvas-dot-grid rounded-xl border border-[var(--pc-outline-variant)] p-3">
+              <svg viewBox={viewBox} className="h-auto w-full select-none">
+                <g transform="scale(1, -1)">
+                  {floor.polys.map((poly, i) => (
+                    <polygon
+                      key={`p-${i}`}
+                      points={poly.points.map(([x, y]) => `${x},${y}`).join(" ")}
+                      fill={
+                        poly.layer === "S-COLS"
+                          ? "rgba(220,38,38,0.22)"
                           : poly.layer === "A-WALL"
-                            ? "#e2e8f0"
-                            : "#94a3b8"
-                    }
-                    strokeWidth={poly.layer === "A-WALL" ? 0.045 : 0.025}
-                  />
-                ))}
-                {floor.lines.map((ln, i) => (
-                  <line
-                    key={`l-${i}`}
-                    x1={ln.x1}
-                    y1={ln.y1}
-                    x2={ln.x2}
-                    y2={ln.y2}
-                    stroke={
-                      ln.layer === "A-DOOR"
-                        ? "#4ade80"
-                        : ln.layer === "A-WIND"
-                          ? "#38bdf8"
-                          : ln.layer === "A-DIM"
-                            ? "#f59e0b"
-                            : ln.layer === "S-COLS"
-                              ? "#f87171"
+                            ? "rgba(29,78,216,0.12)"
+                            : "none"
+                      }
+                      stroke={
+                        poly.layer === "S-COLS"
+                          ? "#dc2626"
+                          : poly.layer === "A-PLMB"
+                            ? "#0284c7"
+                            : poly.layer === "A-WALL"
+                              ? "#1d4ed8"
                               : "#64748b"
-                    }
-                    strokeWidth={ln.layer === "A-WALL-HATCH" ? 0.015 : 0.025}
-                  />
-                ))}
-                {floor.circles.map((c, i) => (
-                  <circle
-                    key={`c-${i}`}
-                    cx={c.cx}
-                    cy={c.cy}
-                    r={c.r}
-                    fill="none"
-                    stroke="#22d3ee"
-                    strokeWidth={0.025}
-                  />
-                ))}
-                {floor.texts.map((t, i) => (
-                  <g key={`t-${i}`} transform={`translate(${t.x}, ${t.y}) scale(1, -1)`}>
-                    <text
-                      x={0}
-                      y={0}
-                      fill={t.color || (t.layer === "A-DIM" ? "#f59e0b" : "#fde047")}
-                      fontSize={t.size}
-                      textAnchor="middle"
-                      dominantBaseline="middle"
-                      style={{ fontFamily: "var(--font-fira-code), ui-monospace, monospace" }}
-                    >
-                      {t.text}
-                    </text>
-                  </g>
-                ))}
-              </g>
-            </svg>
+                      }
+                      strokeWidth={poly.layer === "A-WALL" ? 0.045 : 0.025}
+                    />
+                  ))}
+                  {floor.lines.map((ln, i) => (
+                    <line
+                      key={`l-${i}`}
+                      x1={ln.x1}
+                      y1={ln.y1}
+                      x2={ln.x2}
+                      y2={ln.y2}
+                      stroke={
+                        ln.layer === "A-DOOR"
+                          ? "#16a34a"
+                          : ln.layer === "A-WIND"
+                            ? "#0284c7"
+                            : ln.layer === "A-DIM"
+                              ? "#d97706"
+                              : ln.layer === "S-COLS"
+                                ? "#dc2626"
+                                : "#64748b"
+                      }
+                      strokeWidth={ln.layer === "A-WALL-HATCH" ? 0.015 : 0.025}
+                    />
+                  ))}
+                  {floor.circles.map((c, i) => (
+                    <circle
+                      key={`c-${i}`}
+                      cx={c.cx}
+                      cy={c.cy}
+                      r={c.r}
+                      fill="none"
+                      stroke="#0284c7"
+                      strokeWidth={0.025}
+                    />
+                  ))}
+                  {floor.texts.map((t, i) => (
+                    <g key={`t-${i}`} transform={`translate(${t.x}, ${t.y}) scale(1, -1)`}>
+                      <text
+                        x={0}
+                        y={0}
+                        fill={t.layer === "A-DIM" ? "#d97706" : "currentColor"}
+                        fontSize={t.size}
+                        textAnchor="middle"
+                        dominantBaseline="middle"
+                        style={{ fontFamily: "var(--font-fira-code), ui-monospace, monospace" }}
+                      >
+                        {t.text}
+                      </text>
+                    </g>
+                  ))}
+                </g>
+              </svg>
+            </div>
           </div>
         </div>
       </main>

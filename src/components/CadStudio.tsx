@@ -432,33 +432,35 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
   const totalEntities = activeProject.doc.floors.reduce((a, f) => a + f.entities.length, 0);
 
   return (
-    <div className="flex h-dvh w-full flex-col bg-[#060a12] text-slate-100">
-      {/* Top Studio Header */}
-      <header className="flex items-center justify-between gap-2 border-b border-slate-800/90 bg-[#0b1220] px-3 py-2">
-        <div className="flex items-center gap-2.5 min-w-0">
+    <div className="flex h-dvh w-full flex-col bg-[var(--pc-surface)] text-[var(--pc-on-surface)]">
+      {/* Top Studio Header (Stitch theme) */}
+      <header className="flex items-center justify-between gap-2 border-b border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-3 py-2">
+        <div className="flex min-w-0 items-center gap-2.5">
           <Link
             href="/"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-sky-600 text-xs font-bold text-white"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#1d4ed8] text-xs font-bold text-white"
           >
             PC
           </Link>
           <div className="min-w-0">
-            <h1 className="font-display truncate text-sm font-semibold text-slate-100">
+            <h1 className="font-display truncate text-sm font-semibold">
               {activeProject.name}
             </h1>
-            <p className="font-mono-tabular text-[10px] text-slate-400">
+            <p className="font-mono-tabular text-[10px] text-[var(--pc-on-surface-variant)]">
               {activeProject.doc.floors.length} Floor{activeProject.doc.floors.length > 1 ? "s" : ""} · {totalEntities} entities
             </p>
           </div>
         </div>
 
         {/* Mobile Chat / Canvas switcher */}
-        <div className="flex items-center rounded-md border border-slate-700 bg-slate-900 p-0.5 md:hidden">
+        <div className="flex items-center rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] p-0.5 md:hidden">
           <button
             type="button"
             onClick={() => setMobileTab("chat")}
             className={`rounded px-2.5 py-1 text-xs font-medium ${
-              mobileTab === "chat" ? "bg-sky-600 text-white" : "text-slate-400"
+              mobileTab === "chat"
+                ? "bg-[#1d4ed8] text-white"
+                : "text-[var(--pc-on-surface-variant)]"
             }`}
           >
             Chat
@@ -467,7 +469,9 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
             type="button"
             onClick={() => setMobileTab("canvas")}
             className={`rounded px-2.5 py-1 text-xs font-medium ${
-              mobileTab === "canvas" ? "bg-sky-600 text-white" : "text-slate-400"
+              mobileTab === "canvas"
+                ? "bg-[#1d4ed8] text-white"
+                : "text-[var(--pc-on-surface-variant)]"
             }`}
           >
             CAD
@@ -479,10 +483,10 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
           <button
             type="button"
             onClick={() => setShowMemory((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-xs transition ${
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
               showMemory
-                ? "border-sky-500/60 bg-sky-500/15 text-sky-300"
-                : "border-slate-700/80 bg-slate-900 text-slate-300 hover:border-slate-500"
+                ? "border-[#0ea5e9] bg-[var(--pc-secondary-container)] text-[var(--pc-on-secondary-container)]"
+                : "border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] text-[var(--pc-on-surface)] hover:bg-[var(--pc-surface-low)]"
             }`}
             title="Project Memory & Multi-Floor Anchors"
           >
@@ -494,7 +498,7 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
             type="button"
             onClick={handleUndo}
             disabled={historyIdx <= 0}
-            className="rounded border border-slate-700/80 bg-slate-900 p-1.5 text-slate-300 hover:border-slate-500 disabled:opacity-35"
+            className="rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] p-1.5 text-[var(--pc-on-surface)] hover:bg-[var(--pc-surface-low)] disabled:opacity-35"
             title="Undo"
           >
             <FiRotateCcw className="h-3.5 w-3.5" />
@@ -503,7 +507,7 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
             type="button"
             onClick={handleRedo}
             disabled={historyIdx >= history.length - 1}
-            className="rounded border border-slate-700/80 bg-slate-900 p-1.5 text-slate-300 hover:border-slate-500 disabled:opacity-35"
+            className="rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] p-1.5 text-[var(--pc-on-surface)] hover:bg-[var(--pc-surface-low)] disabled:opacity-35"
             title="Redo"
           >
             <FiRotateCw className="h-3.5 w-3.5" />
@@ -512,7 +516,7 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
           <button
             type="button"
             onClick={handleNewProject}
-            className="inline-flex items-center gap-1 rounded border border-slate-700/80 bg-slate-900 px-2.5 py-1 text-xs text-slate-300 hover:border-slate-500"
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-2.5 py-1 text-xs font-medium text-[var(--pc-on-surface)] hover:bg-[var(--pc-surface-low)]"
           >
             <FiPlus className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">New</span>
@@ -520,7 +524,7 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
 
           <Link
             href="/projects"
-            className="inline-flex items-center gap-1 rounded border border-slate-700/80 bg-slate-900 px-2.5 py-1 text-xs text-slate-300 hover:border-slate-500"
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-2.5 py-1 text-xs font-medium text-[var(--pc-on-surface)] hover:bg-[var(--pc-surface-low)]"
           >
             <FiFolder className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Projects ({projects.length})</span>
@@ -530,7 +534,7 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
             type="button"
             onClick={handleExportDxf}
             disabled={totalEntities === 0}
-            className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-40"
+            className="inline-flex items-center gap-1 rounded-lg bg-[#1d4ed8] px-2.5 py-1 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-40"
           >
             <FiDownload className="h-3.5 w-3.5" />
             <span>DXF</span>
@@ -539,7 +543,7 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
           <button
             type="button"
             onClick={handleLock}
-            className="rounded border border-slate-700/80 bg-slate-900 p-1.5 text-slate-400 hover:text-slate-200"
+            className="rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] p-1.5 text-[var(--pc-on-surface-variant)] hover:text-[var(--pc-on-surface)]"
             title="Lock Studio"
           >
             <FiLock className="h-3.5 w-3.5" />
@@ -549,17 +553,17 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
 
       {/* Project Memory Drawer */}
       {showMemory && (
-        <div className="border-b border-sky-500/30 bg-[#0d1629] px-4 py-2.5 text-xs">
+        <div className="animate-popover-enter border-b border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] px-4 py-2.5 text-xs">
           <div className="flex items-start justify-between gap-4">
             <div className="space-y-1">
-              <div className="font-semibold text-sky-300">
+              <div className="font-semibold text-[var(--pc-primary)]">
                 Project Memory & Multi-Floor Spatial Anchors
               </div>
-              <p className="text-slate-300">
+              <p className="text-[var(--pc-on-surface-variant)]">
                 {activeProject.memory.summary ||
                   "Automatically tracks column grid, stair shaft, and wet zones so Floor 2..N stay aligned."}
               </p>
-              <div className="font-mono-tabular flex flex-wrap gap-3 pt-1 text-[11px] text-slate-400">
+              <div className="font-mono-tabular flex flex-wrap gap-3 pt-1 text-[11px] text-[var(--pc-on-surface-variant)]">
                 <span>
                   Footprint:{" "}
                   {anchors.footprint
@@ -578,7 +582,7 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
                 <span>Wet zones: {anchors.wetZones.length}</span>
               </div>
               {activeProject.memory.notes.length > 0 && (
-                <ul className="mt-1 list-disc pl-4 text-[11px] text-slate-300">
+                <ul className="mt-1 list-disc pl-4 text-[11px] text-[var(--pc-on-surface)]">
                   {activeProject.memory.notes.map((n, i) => (
                     <li key={i}>{n}</li>
                   ))}
@@ -588,7 +592,7 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
             <button
               type="button"
               onClick={() => setShowMemory(false)}
-              className="text-slate-400 hover:text-slate-200"
+              className="text-[var(--pc-on-surface-variant)] hover:text-[var(--pc-on-surface)]"
             >
               <FiX className="h-4 w-4" />
             </button>
@@ -598,20 +602,20 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
 
       {/* Main Split Workspace */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Left: AI CAD Agent Chat */}
+        {/* Left: AI CAD Agent Chat (Stitch surface) */}
         <section
           className={`${
             mobileTab === "chat" ? "flex" : "hidden"
-          } w-full flex-col border-r border-slate-800/90 bg-[#090e1a] md:flex md:w-[390px] lg:w-[420px] shrink-0`}
+          } w-full shrink-0 flex-col border-r border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] md:flex md:w-[390px] lg:w-[420px]`}
         >
           <div className="flex-1 space-y-3 overflow-y-auto p-3.5">
             {activeProject.messages.length === 0 && (
-              <div className="space-y-3 pt-2">
-                <div className="rounded-lg border border-slate-800 bg-[#0d1526] p-3.5">
-                  <p className="text-xs font-semibold text-sky-300">
+              <div className="animate-surface-enter space-y-3 pt-2">
+                <div className="rounded-xl border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] p-3.5">
+                  <p className="font-display text-xs font-semibold text-[var(--pc-primary)]">
                     PlanCraft CAD Agent
                   </p>
-                  <p className="mt-1 text-xs leading-relaxed text-slate-400">
+                  <p className="mt-1 text-xs leading-relaxed text-[var(--pc-on-surface-variant)]">
                     Drafts live using CADcraft-style commands (walls, openings, stairs, RC columns,
                     plumbing, furniture, and raw 2D CAD primitives) with persistent multi-floor
                     memory.
@@ -623,10 +627,12 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
                       key={sp.id}
                       type="button"
                       onClick={() => void sendMessage(sp.prompt)}
-                      className="rounded-lg border border-slate-800 bg-slate-900/60 px-3 py-2 text-left text-xs text-slate-300 transition hover:border-sky-500/50 hover:bg-slate-800/80"
+                      className="rounded-xl border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-3 py-2 text-left text-xs transition hover:border-[#0ea5e9] hover:bg-[var(--pc-surface-low)]"
                     >
-                      <span className="font-semibold text-slate-100">{sp.label}</span>
-                      <p className="mt-0.5 line-clamp-2 text-[11px] text-slate-400">{sp.prompt}</p>
+                      <span className="font-semibold text-[var(--pc-on-surface)]">{sp.label}</span>
+                      <p className="mt-0.5 line-clamp-2 text-[11px] text-[var(--pc-on-surface-variant)]">
+                        {sp.prompt}
+                      </p>
                     </button>
                   ))}
                 </div>
@@ -638,8 +644,8 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
                 key={msg.id}
                 className={
                   msg.role === "user"
-                    ? "ml-6 rounded-xl border border-slate-700/70 bg-slate-800/80 px-3 py-2 text-xs text-slate-100"
-                    : "space-y-2 rounded-xl border border-slate-800/90 bg-[#0d1526] px-3 py-2.5 text-xs text-slate-200"
+                    ? "animate-surface-enter ml-6 rounded-xl border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-high)] px-3 py-2 text-xs text-[var(--pc-on-surface)]"
+                    : "animate-surface-enter space-y-2 rounded-xl border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] px-3 py-2.5 text-xs text-[var(--pc-on-surface)]"
                 }
               >
                 {msg.images && msg.images.length > 0 && (
@@ -649,25 +655,25 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
                         key={i}
                         src={src}
                         alt="Reference attachment"
-                        className="h-14 w-14 rounded border border-slate-700 object-cover"
+                        className="h-14 w-14 rounded-lg border border-[var(--pc-outline-variant)] object-cover"
                       />
                     ))}
                   </div>
                 )}
 
                 {msg.tools && msg.tools.length > 0 && (
-                  <div className="space-y-1 border-b border-slate-800 pb-2">
+                  <div className="space-y-1 border-b border-[var(--pc-outline-variant)] pb-2">
                     {msg.tools.map((t, i) => (
                       <div
                         key={i}
-                        className="font-mono-tabular flex items-center gap-1.5 text-[10px] text-slate-400"
+                        className="font-mono-tabular flex items-center gap-1.5 text-[10px] text-[var(--pc-on-surface-variant)]"
                       >
                         <span
                           className={`h-1.5 w-1.5 rounded-full ${
-                            t.ok ? "bg-emerald-400" : "bg-amber-400"
+                            t.ok ? "bg-emerald-500" : "bg-amber-500"
                           }`}
                         />
-                        <span className="text-sky-300">{t.name}</span>
+                        <span className="font-semibold text-[var(--pc-primary)]">{t.name}</span>
                         <span className="truncate">{t.summary}</span>
                       </div>
                     ))}
@@ -677,13 +683,13 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
                 <p className="whitespace-pre-wrap leading-relaxed">{msg.text}</p>
 
                 {msg.plan && (
-                  <div className="mt-2 space-y-2 rounded-lg border border-sky-500/40 bg-[#091120] p-2.5">
+                  <div className="mt-2 space-y-2 rounded-lg border border-[#0ea5e9]/45 bg-[var(--pc-surface-lowest)] p-2.5">
                     <div className="flex items-center justify-between">
-                      <span className="flex items-center gap-1.5 font-semibold text-sky-300">
-                        <FiClipboard className="h-3.5 w-3.5" />
+                      <span className="flex items-center gap-1.5 font-semibold text-[var(--pc-primary)]">
+                        <FiClipboard className="h-3.5 w-3.5 text-[#0ea5e9]" />
                         {msg.plan.title}
                       </span>
-                      <span className="font-mono-tabular text-[10px] text-slate-400">
+                      <span className="font-mono-tabular text-[10px] text-[var(--pc-on-surface-variant)]">
                         {msg.plan.width}m × {msg.plan.height}m · {msg.plan.totalAreaSqm} m²
                       </span>
                     </div>
@@ -691,18 +697,20 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
                       {msg.plan.floors.map((fl) => (
                         <div
                           key={fl.floorNumber}
-                          className="rounded border border-slate-800 bg-slate-900/60 p-2 text-[11px]"
+                          className="rounded border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] p-2 text-[11px]"
                         >
-                          <div className="flex items-center justify-between font-semibold text-slate-200">
+                          <div className="flex items-center justify-between font-semibold">
                             <span className="flex items-center gap-1">
-                              <FiLayers className="h-3 w-3 text-sky-400" />
+                              <FiLayers className="h-3 w-3 text-[#0ea5e9]" />
                               Floor {fl.floorNumber} · {fl.levelName}
                             </span>
-                            <span className="font-mono-tabular text-[10px] text-slate-400">
+                            <span className="font-mono-tabular text-[10px] text-[var(--pc-on-surface-variant)]">
                               {fl.doorsCount}D / {fl.windowsCount}W
                             </span>
                           </div>
-                          <p className="mt-0.5 text-slate-300">Rooms: {fl.rooms.join(", ")}</p>
+                          <p className="mt-0.5 text-[var(--pc-on-surface-variant)]">
+                            Rooms: {fl.rooms.join(", ")}
+                          </p>
                         </div>
                       ))}
                     </div>
@@ -716,7 +724,7 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
                           { phase: "build", approvedPlan: msg.plan }
                         )
                       }
-                      className="inline-flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#1d4ed8] px-2.5 py-1 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-50"
                     >
                       <FiCheck className="h-3.5 w-3.5" />
                       Approve & Build CAD
@@ -729,7 +737,7 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
                     <button
                       type="button"
                       onClick={() => commitDoc(msg.snapshot!)}
-                      className="font-mono-tabular rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] text-slate-300 hover:border-sky-500/60 hover:text-sky-300"
+                      className="font-mono-tabular rounded border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] px-2 py-0.5 text-[10px] text-[var(--pc-on-surface-variant)] hover:border-[#0ea5e9] hover:text-[var(--pc-primary)]"
                     >
                       Restore snapshot
                     </button>
@@ -740,34 +748,34 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
 
             {/* Live SSE Tool-Call Stream */}
             {isStreaming && (
-              <div className="space-y-1.5 rounded-xl border border-sky-500/40 bg-[#0c1629] p-3 text-xs">
+              <div className="animate-surface-enter space-y-1.5 rounded-xl border border-[#0ea5e9]/50 bg-[var(--pc-surface-low)] p-3 text-xs">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="flex items-center gap-2 font-medium text-sky-300">
-                    <span className="h-2 w-2 animate-ping rounded-full bg-sky-400" />
+                  <span className="flex items-center gap-2 font-medium text-[var(--pc-primary)]">
+                    <span className="h-2 w-2 animate-ping rounded-full bg-[#0ea5e9]" />
                     {liveStatus || "Drafting CAD…"}
                   </span>
                   <button
                     type="button"
                     onClick={() => abortRef.current?.abort()}
-                    className="inline-flex items-center gap-1 rounded bg-red-500/20 px-2 py-0.5 text-[11px] font-semibold text-red-300 hover:bg-red-500/30"
+                    className="inline-flex items-center gap-1 rounded bg-red-500/15 px-2 py-0.5 text-[11px] font-semibold text-red-500 hover:bg-red-500/25"
                   >
                     <FiSquare className="h-2.5 w-2.5" />
                     Stop
                   </button>
                 </div>
                 {liveTools.length > 0 && (
-                  <div className="space-y-1 border-t border-slate-800 pt-1.5">
+                  <div className="space-y-1 border-t border-[var(--pc-outline-variant)] pt-1.5">
                     {liveTools.map((t, i) => (
                       <div
                         key={i}
-                        className="font-mono-tabular flex items-center gap-1.5 text-[10px] text-slate-400"
+                        className="font-mono-tabular flex items-center gap-1.5 text-[10px] text-[var(--pc-on-surface-variant)]"
                       >
                         <span
                           className={`h-1.5 w-1.5 rounded-full ${
-                            t.ok ? "bg-emerald-400" : "bg-amber-400"
+                            t.ok ? "bg-emerald-500" : "bg-amber-500"
                           }`}
                         />
-                        <span className="text-sky-300">{t.name}</span>
+                        <span className="font-semibold text-[var(--pc-primary)]">{t.name}</span>
                         <span className="truncate">{t.summary}</span>
                       </div>
                     ))}
@@ -789,7 +797,7 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
               e.preventDefault();
               if (e.dataTransfer.files?.length) void handleAttachFiles(e.dataTransfer.files);
             }}
-            className="border-t border-slate-800/90 bg-[#0b1220] p-3"
+            className="border-t border-[var(--pc-outline-variant)] bg-[var(--pc-surface-lowest)] p-3"
           >
             {attachments.length > 0 && (
               <div className="mb-2 flex flex-wrap gap-1.5">
@@ -798,12 +806,12 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
                     <img
                       src={src}
                       alt="Attachment preview"
-                      className="h-12 w-12 rounded border border-slate-700 object-cover"
+                      className="h-12 w-12 rounded-lg border border-[var(--pc-outline-variant)] object-cover"
                     />
                     <button
                       type="button"
                       onClick={() => setAttachments((prev) => prev.filter((_, idx) => idx !== i))}
-                      className="absolute -right-1 -top-1 rounded-full bg-slate-900 p-0.5 text-slate-200 ring-1 ring-slate-600"
+                      className="absolute -right-1 -top-1 rounded-full bg-[var(--pc-surface-lowest)] p-0.5 text-[var(--pc-on-surface)] ring-1 ring-[var(--pc-outline-variant)]"
                     >
                       <FiX className="h-3 w-3" />
                     </button>
@@ -830,7 +838,7 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
                 }
               }}
               placeholder="Describe a floorplan, add Floor 2, or reference a handle (e.g. move #W4 1m east)..."
-              className="w-full resize-none rounded-lg border border-slate-700/80 bg-[#070b14] px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+              className="w-full resize-none rounded-xl border border-[var(--pc-outline-variant)] bg-[var(--pc-surface)] px-3 py-2 text-xs text-[var(--pc-on-surface)] placeholder-[var(--pc-on-surface-variant)] focus:border-[#0ea5e9] focus:outline-none"
             />
 
             <div className="mt-2 flex items-center justify-between gap-2">
@@ -849,19 +857,19 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1 rounded border border-slate-700/80 bg-slate-900 px-2 py-1 text-[11px] text-slate-300 hover:border-slate-500"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--pc-outline-variant)] bg-[var(--pc-surface-low)] px-2.5 py-1 text-[11px] font-medium text-[var(--pc-on-surface)] hover:border-[#0ea5e9]"
                   title="Attach reference image"
                 >
                   <FiPaperclip className="h-3.5 w-3.5" />
                   <span>Image</span>
                 </button>
 
-                <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-400">
+                <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--pc-on-surface-variant)]">
                   <input
                     type="checkbox"
                     checked={planFirst}
                     onChange={(e) => setPlanFirst(e.target.checked)}
-                    className="rounded border-slate-600 bg-slate-900 accent-sky-500"
+                    className="rounded border-[var(--pc-outline-variant)] accent-[#1d4ed8]"
                   />
                   <span>Plan first</span>
                 </label>
@@ -870,7 +878,7 @@ export function CadStudio({ initialPrompt }: CadStudioProps = {}) {
               <button
                 type="submit"
                 disabled={isStreaming || (!input.trim() && attachments.length === 0)}
-                className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded-lg bg-[#1d4ed8] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-40"
               >
                 <FiArrowUp className="h-3.5 w-3.5" />
                 <span>Send</span>

@@ -1162,6 +1162,51 @@ export function auditGeometry(doc: CadDocument): GeometryIssue[] {
       }
     }
 
+    // 3b2. Door swing clearance vs fixtures (catches fridge/sofa/bed blocking door arc)
+    for (const o of openings) {
+      if (o.kind !== "door") continue;
+      const w = walls.find((x) => x.handle === o.wallHandle);
+      if (!w) continue;
+      const len = Math.hypot(w.x2 - w.x1, w.y2 - w.y1);
+      if (len < 0.05) continue;
+      const ux = (w.x2 - w.x1) / len;
+      const uy = (w.y2 - w.y1) / len;
+      const nx = -uy;
+      const ny = ux;
+      const sign = (o.swing ?? "in-left").startsWith("out") ? -1 : 1;
+      const sx = w.x1 + ux * o.offset;
+      const sy = w.y1 + uy * o.offset;
+      const ex = w.x1 + ux * (o.offset + o.width);
+      const ey = w.y1 + uy * (o.offset + o.width);
+      const pts: [number, number][] = [
+        [sx, sy],
+        [ex, ey],
+        [sx + nx * sign * o.width, sy + ny * sign * o.width],
+        [ex + nx * sign * o.width, ey + ny * sign * o.width],
+      ];
+      const dMinX = Math.min(...pts.map((p) => p[0]));
+      const dMaxX = Math.max(...pts.map((p) => p[0]));
+      const dMinY = Math.min(...pts.map((p) => p[1]));
+      const dMaxY = Math.max(...pts.map((p) => p[1]));
+
+      for (const fx of fixtures) {
+        if (
+          boxesOverlap(
+            { x: dMinX, y: dMinY, w: dMaxX - dMinX, h: dMaxY - dMinY },
+            { x: fx.x, y: fx.y, w: fx.width, h: fx.height },
+            0.08
+          )
+        ) {
+          issues.push({
+            severity: "warning",
+            floorId: floor.id,
+            handles: [o.handle, fx.handle],
+            message: `Fixture #${fx.handle} (${fx.kind}) blocks door #${o.handle}'s swing clearance. Move #${fx.handle} clear of the door arc.`,
+          });
+        }
+      }
+    }
+
     // 3c. Overlapping room boxes (e.g. slapping a HALLWAY label on top of KITCHEN)
     for (let i = 0; i < rooms.length; i++) {
       for (let j = i + 1; j < rooms.length; j++) {

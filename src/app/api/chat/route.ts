@@ -14,6 +14,7 @@ import {
   parseCliScript,
   syncProjectMemory,
 } from "@/lib/cad/engine";
+import { renderAsciiBlueprint } from "@/lib/cad/render";
 import type {
   BuildingDesignPlan,
   CadCommandInput,
@@ -128,6 +129,20 @@ const CAD_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
+      name: "render_blueprint",
+      description:
+        "Render a 2D ASCII spatial preview of the active floor (walls #, doors D, windows W, stairs S, columns C, fixtures f) so you can visually inspect your blueprint just like CADcraft render.",
+      parameters: {
+        type: "object",
+        properties: {
+          floorId: { type: "string" },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "save_project_memory",
       description:
         "Save persistent project memory (design summary & notes) so future floors (Floor 2..N) stay coherent.",
@@ -154,8 +169,26 @@ function buildSystemPrompt(
 
 COORDINATE SYSTEM:
 - Metres (m), right-handed (x right, y up, origin 0,0 at bottom-left of each floor).
-- Exterior walls along y=0.1 (south), y=H-0.1 (north), x=0.1 (west), x=W-0.1 (east), thickness=0.20; interior walls thickness=0.12.
-- Keep ALL rooms, stairs, and fixtures strictly INSIDE the exterior walls (0.2 <= x, x+width <= W-0.2, 0.2 <= y, y+height <= H-0.2).
+- Exterior walls along y=0.1 (south), y=H-0.1 (north), x=0.1 (west), x=W-0.1 (east), thickness=0.20; interior partitions thickness=0.12.
+- Keep ALL rooms, stairs, and fixtures strictly INSIDE exterior walls (0.2 <= x, x+width <= W-0.2, 0.2 <= y, y+height <= H-0.2).
+
+CADCRAFT GRID-FIRST ARCHITECTURAL PROTOCOL (FOLLOW THIS ORDER):
+1. LOCK A REGULAR STRUCTURAL BAY GRID FIRST: Divide width W into 2–3 bays (3.5–4.5m) and height H into 2–3 bays (3.0–4.0m). Place \`grid\` axes (A,B,C... and 1,2,3...), place RC \`column\` (0.30×0.30m) at EVERY grid intersection, and run \`beam\` along gridlines.
+2. OPEN-PLAN PUBLIC ZONES, ENCLOSED PRIVATE/WET ZONES: Keep public zones (FOYER, LIVING, DINING, KITCHEN) open between structural bays using overhead beams instead of unnecessary solid walls! Only enclose private/wet rooms (BEDROOMS, BATHROOM, POWDER ROOM, STAIR SHAFT) with interior walls aligned to gridlines or bay subdivisions.
+3. GUARANTEED WALKABILITY & CLEARANCES:
+   - EVERY room must be reachable on foot from the exterior entry door (or upper-floor stair landing) via doors, passages, or open bays — NEVER trap a room behind solid walls.
+   - Adding a hallway means carving a real non-overlapping corridor (>=1.1m wide) with walls & doors — NEVER slap a "HALLWAY" room label on top of an existing room.
+   - Keep every fixture (fridge, sofa, bed, dining chairs) clear of all 90° door swing arcs!
+   - Stack wet rooms (Powder Room / Bathroom / Kitchen) on shared wet walls for clean plumbing risers.
+4. ANTIGRAVITY CADCRAFT 2-PASS DRAFT → RENDER → FIX LOOP:
+   - Pass 1 (\`execute_commands\`): Draft layer-by-layer in one clean batch: \`grid\` → \`column\` → \`beam\` → \`wall\` (with explicit handles) → \`door\`/\`window\` → \`room\` → \`stairs\` → \`fixture\`.
+   - Visually inspect BOTH the \`visualPreview\` 2D map AND \`auditIssues\` returned automatically by \`execute_commands\`.
+   - Pass 2 (\`execute_commands\`): If you spot ANY visual flaw or \`auditIssues\` (trapped room, door swing clash, overlapping rooms, stair protruding outside walls), fix the exact handles with \`move\` / \`erase\` / \`execute_commands\` (never leave defects unfixed!) + call \`save_project_memory\`.
+
+COMPACT BAY-GRID REFERENCE EXAMPLE (8m × 9m Floor 1):
+- Grid X: A=0.1, B=4.0, C=7.9 | Grid Y: 1=0.1, 2=3.0, 3=6.0, 4=8.9 (12 columns at intersections)
+- Public open flow: LIVING (0.2,0.2, 3.7×5.7) ↔ FOYER (4.0,0.2, 3.8×2.7, entry door on south wall) ↔ DINING (0.2,6.0, 3.7×2.8) ↔ KITCHEN (4.0,6.1, 3.8×2.7, rear door on north wall)
+- Enclosed core in Bay B–C / 2–3: U-STAIR (4.1,3.05, 2.05×2.85, u-shape, up) + POWDER ROOM (6.26,3.06, 1.54×2.82, door on south wall y=3.0 from Foyer, toilet+sink clear of door swing)
 
 COMMAND PARAMS CHEATSHEET (for execute_commands):
 - new_drawing: { title, width, height, levelName }
@@ -174,13 +207,8 @@ COMMAND PARAMS CHEATSHEET (for execute_commands):
 - fixture: { handle?, kind: "bed"|"sofa"|"dining"|"desk"|"kitchen-counter"|"stove"|"sink"|"fridge"|"toilet"|"shower"|"tub"|"wardrobe", x, y, width, height, label? }
 - Raw 2D CAD: line, polyline, rect, circle, arc, text, hatch, dim, move ({ handles, dx, dy }), erase ({ handles }).
 
-RULES FOR SPEED, CIRCULATION & RELIABILITY:
-- EVERY room MUST be reachable on foot from the exterior entry door (or upper-floor stair landing) via doors, passages, or a real hallway. NEVER trap a bedroom or bathroom behind solid walls!
-- Adding a hallway means carving a real non-overlapping corridor (min 1.1m wide) with walls and doors connecting the rooms—NEVER slap a "HALLWAY" room label on top of an existing room.
-- Keep ALL rooms, stairs, and fixtures strictly INSIDE the exterior walls (never let a stair protrude past the north/south/east/west wall).
-- Execute your changes in 1 comprehensive execute_commands batch whenever possible (don't waste a turn calling inspect_drawing first—the current drawing entities are already provided below!).
-- execute_commands automatically runs an architectural geometry audit and returns \`auditIssues\`. If \`auditIssues\` reports any trapped/unreachable rooms, overlapping rooms, or out-of-bounds stairs/fixtures, you MUST fix them in the next execute_commands call before replying!
-- When adding Floor 2..N, call add_floor with copyStructure: true and align stairs directly over Floor 1's stair shaft from Project Memory.
+MULTI-FLOOR CONTINUITY:
+- When adding Floor 2..N, call \`add_floor\` with \`copyStructure: true\` and align stairs directly over Floor 1's stair shaft from Project Memory, and stack bathrooms near \`wetZones\`.
 
 PROJECT MEMORY:
 ${JSON.stringify({ summary: memory.summary, notes: memory.notes, anchors }, null, 2)}
@@ -519,8 +547,9 @@ export async function POST(req: Request) {
                   total: results.length,
                   activeFloorId: doc.activeFloorId,
                   ...(failed.length > 0 ? { errors: failed.slice(0, 15) } : {}),
-                  ...(auditIssues.length > 0 ? { auditIssues } : { auditIssues: [] }),
-                  results: results.slice(0, 40),
+                  auditIssues,
+                  visualPreview: renderAsciiBlueprint(doc, doc.activeFloorId),
+                  results: results.slice(0, 30),
                 }),
               });
             } else if (fnName === "run_cli_script") {
@@ -533,17 +562,23 @@ export async function POST(req: Request) {
               doc = nextDoc;
               memory = syncProjectMemory(memory, doc);
               const okCount = results.filter((r) => r.ok).length;
+              const auditIssues = auditGeometry(doc);
               executedSummaryParts.push(`${summary} (${okCount}/${results.length})`);
               send("tool", {
                 name: "run_cli_script",
-                summary: `${summary} (${okCount}/${results.length} ok)`,
+                summary: `${summary} (${okCount}/${results.length} ok${auditIssues.length > 0 ? ` · ${auditIssues.length} issue(s)` : ""})`,
                 ok: okCount === results.length && results.length > 0,
               });
               send("doc", { doc, memory });
               messages.push({
                 role: "tool",
                 tool_call_id: tc.id,
-                content: JSON.stringify({ okCount, total: results.length, results: results.slice(0, 40) }),
+                content: JSON.stringify({
+                  okCount,
+                  total: results.length,
+                  auditIssues,
+                  results: results.slice(0, 40),
+                }),
               });
             } else if (fnName === "inspect_drawing") {
               const floorId = typeof args.floorId === "string" ? args.floorId : undefined;
@@ -571,6 +606,20 @@ export async function POST(req: Request) {
                 role: "tool",
                 tool_call_id: tc.id,
                 content: JSON.stringify({ issueCount: issues.length, issues }),
+              });
+            } else if (fnName === "render_blueprint") {
+              const floorId = typeof args.floorId === "string" ? args.floorId : doc.activeFloorId;
+              send("status", { text: "Rendering 2D blueprint preview for visual check..." });
+              const visualPreview = renderAsciiBlueprint(doc, floorId);
+              send("tool", {
+                name: "render_blueprint",
+                summary: `Visual check on ${floorId}`,
+                ok: true,
+              });
+              messages.push({
+                role: "tool",
+                tool_call_id: tc.id,
+                content: JSON.stringify({ floorId, visualPreview }),
               });
             } else if (fnName === "save_project_memory") {
               const nextSummary =

@@ -10,7 +10,7 @@ import {
   parseCliScript,
   syncProjectMemory,
 } from "./engine";
-import { compileDocument } from "./render";
+import { compileDocument, renderAsciiBlueprint } from "./render";
 import { createBlankProject, loadProjectStore, saveProjectStore } from "../projects";
 
 describe("CADcraft-style TypeScript CAD engine", () => {
@@ -156,5 +156,27 @@ describe("CADcraft-style TypeScript CAD engine", () => {
     expect(msgs.some((m) => /BEDROOM 1.*trapped\/unreachable/i.test(m))).toBe(true);
     expect(msgs.some((m) => /LIVING.*HALLWAY.*overlap/i.test(m))).toBe(true);
     expect(msgs.some((m) => /extends outside exterior walls/i.test(m))).toBe(true);
+  });
+
+  it("flags fixtures blocking a door swing clearance (CADcraft render check)", () => {
+    const { doc } = executeCommands(createEmptyDocument("Door Swing Clash"), [
+      { cmd: "new_drawing", params: { title: "Door Swing Clash", width: 8, height: 9, levelName: "GROUND FLOOR" } },
+      { cmd: "wall", params: { handle: "wn", x1: 0.1, y1: 8.9, x2: 7.9, y2: 8.9, kind: "exterior" } },
+      { cmd: "door", params: { handle: "d-rear", wallHandle: "wn", offset: 4.3, width: 0.85, swing: "out-left" } },
+      { cmd: "fixture", params: { handle: "fridge-1", kind: "fridge", x: 4.3, y: 8.15, width: 0.75, height: 0.7 } },
+    ]);
+
+    const issues = auditGeometry(doc);
+    expect(issues.some((i) => /blocks door #d-rear/i.test(i.message))).toBe(true);
+
+    const { doc: fixed } = executeCommands(doc, [
+      { cmd: "move", params: { handles: ["fridge-1"], dx: 0, dy: -2.0 } },
+    ]);
+    expect(auditGeometry(fixed).some((i) => /blocks door #d-rear/i.test(i.message))).toBe(false);
+
+    const ascii = renderAsciiBlueprint(fixed);
+    expect(ascii).toContain("#");
+    expect(ascii).toContain("D");
+    expect(ascii).toContain("f");
   });
 });

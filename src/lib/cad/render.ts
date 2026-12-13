@@ -836,3 +836,99 @@ export function compileDocument(doc: CadDocument, onlyFloorId?: string): Compile
     totalAreaSqm: Math.round(totalArea * 10) / 10,
   };
 }
+
+/**
+ * Renders a compact 2D ASCII spatial map of a floor so any LLM (even text-only
+ * models without Vision) can visually inspect walls (#), doors (D), windows (W),
+ * stairs (S), columns (C), fixtures (f), and room centroids in 2D space.
+ */
+export function renderAsciiBlueprint(doc: CadDocument, floorId?: string): string {
+  const floor =
+    doc.floors.find((f) => f.id === (floorId || doc.activeFloorId)) ?? doc.floors[0];
+  if (!floor) return "(empty drawing)";
+
+  const cols = Math.min(44, Math.max(16, Math.round(floor.width * 2.5)));
+  const rows = Math.min(26, Math.max(12, Math.round(floor.height * 2.0)));
+  const grid: string[][] = Array.from({ length: rows }, () => Array(cols).fill(" "));
+
+  const toCol = (x: number) =>
+    Math.max(0, Math.min(cols - 1, Math.round((x / Math.max(1, floor.width)) * (cols - 1))));
+  const toRow = (y: number) =>
+    Math.max(0, Math.min(rows - 1, rows - 1 - Math.round((y / Math.max(1, floor.height)) * (rows - 1))));
+
+  const plot = (x: number, y: number, ch: string) => {
+    const c = toCol(x);
+    const r = toRow(y);
+    grid[r][c] = ch;
+  };
+
+  // Fill room interiors lightly with '.'
+  for (const e of floor.entities) {
+    if (e.type !== "room") continue;
+    const c0 = toCol(e.x);
+    const c1 = toCol(e.x + e.width);
+    const r1 = toRow(e.y);
+    const r0 = toRow(e.y + e.height);
+    for (let r = Math.min(r0, r1); r <= Math.max(r0, r1); r++) {
+      for (let c = Math.min(c0, c1); c <= Math.max(c0, c1); c++) {
+        if (grid[r][c] === " ") grid[r][c] = ".";
+      }
+    }
+  }
+
+  // Plot fixtures & stairs
+  for (const e of floor.entities) {
+    if (e.type !== "fixture") continue;
+    const ch = e.kind === "stairs" ? "S" : "f";
+    const c0 = toCol(e.x);
+    const c1 = toCol(e.x + e.width);
+    const r1 = toRow(e.y);
+    const r0 = toRow(e.y + e.height);
+    for (let r = Math.min(r0, r1); r <= Math.max(r0, r1); r++) {
+      for (let c = Math.min(c0, c1); c <= Math.max(c0, c1); c++) {
+        grid[r][c] = ch;
+      }
+    }
+  }
+
+  // Plot walls
+  const walls = floor.entities.filter((e): e is WallEntity => e.type === "wall");
+  for (const w of walls) {
+    const steps = Math.max(2, Math.ceil(Math.hypot(w.x2 - w.x1, w.y2 - w.y1) * 4));
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      plot(w.x1 + (w.x2 - w.x1) * t, w.y1 + (w.y2 - w.y1) * t, "#");
+    }
+  }
+
+  // Plot openings on walls
+  for (const e of floor.entities) {
+    if (e.type !== "opening") continue;
+    const w = walls.find((x) => x.handle === e.wallHandle);
+    if (!w) continue;
+    const len = Math.hypot(w.x2 - w.x1, w.y2 - w.y1) || 1;
+    const ux = (w.x2 - w.x1) / len;
+    const uy = (w.y2 - w.y1) / len;
+    const ch = e.kind === "window" ? "W" : e.kind === "passage" ? ":" : "D";
+    const steps = Math.max(2, Math.ceil(e.width * 4));
+    for (let i = 0; i <= steps; i++) {
+      const d = e.offset + (e.width * i) / steps;
+      plot(w.x1 + ux * d, w.y1 + uy * d, ch);
+    }
+  }
+
+  // Plot columns
+  for (const e of floor.entities) {
+    if (e.type === "column") plot(e.x, e.y, "C");
+  }
+
+  const lines = grid.map((row, idx) => {
+    const yVal = (((rows - 1 - idx) / Math.max(1, rows - 1)) * floor.height).toFixed(1).padStart(4);
+    return `${yVal}m |${row.join("")}|`;
+  });
+  return [
+    `${floor.levelName} (${floor.width}m × ${floor.height}m) — Legend: #=wall D=door W=window :=passage C=col S=stair f=fixture .=room`,
+    ...lines,
+    `      0.0m${" ".repeat(Math.max(1, cols - 10))}${floor.width.toFixed(1)}m`,
+  ].join("\n");
+}

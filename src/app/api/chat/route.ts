@@ -174,11 +174,13 @@ COMMAND PARAMS CHEATSHEET (for execute_commands):
 - fixture: { handle?, kind: "bed"|"sofa"|"dining"|"desk"|"kitchen-counter"|"stove"|"sink"|"fridge"|"toilet"|"shower"|"tub"|"wardrobe", x, y, width, height, label? }
 - Raw 2D CAD: line, polyline, rect, circle, arc, text, hatch, dim, move ({ handles, dx, dy }), erase ({ handles }).
 
-RULES FOR SPEED & RELIABILITY:
+RULES FOR SPEED, CIRCULATION & RELIABILITY:
+- EVERY room MUST be reachable on foot from the exterior entry door (or upper-floor stair landing) via doors, passages, or a real hallway. NEVER trap a bedroom or bathroom behind solid walls!
+- Adding a hallway means carving a real non-overlapping corridor (min 1.1m wide) with walls and doors connecting the rooms—NEVER slap a "HALLWAY" room label on top of an existing room.
+- Keep ALL rooms, stairs, and fixtures strictly INSIDE the exterior walls (never let a stair protrude past the north/south/east/west wall).
 - Execute your changes in 1 comprehensive execute_commands batch whenever possible (don't waste a turn calling inspect_drawing first—the current drawing entities are already provided below!).
-- When fixing or modifying an existing floor, use erase/move/wall/door/room/stairs on the exact handles listed below, or clear_floor + redraw if restructuring the whole floor.
+- execute_commands automatically runs an architectural geometry audit and returns \`auditIssues\`. If \`auditIssues\` reports any trapped/unreachable rooms, overlapping rooms, or out-of-bounds stairs/fixtures, you MUST fix them in the next execute_commands call before replying!
 - When adding Floor 2..N, call add_floor with copyStructure: true and align stairs directly over Floor 1's stair shaft from Project Memory.
-- After modifying the drawing, briefly confirm what you changed.
 
 PROJECT MEMORY:
 ${JSON.stringify({ summary: memory.summary, notes: memory.notes, anchors }, null, 2)}
@@ -501,10 +503,11 @@ export async function POST(req: Request) {
               memory = syncProjectMemory(memory, doc);
               const okCount = results.filter((r) => r.ok).length;
               const failed = results.filter((r) => !r.ok);
+              const auditIssues = auditGeometry(doc);
               executedSummaryParts.push(`${summary} (${okCount}/${results.length})`);
               send("tool", {
                 name: "execute_commands",
-                summary: `${summary} (${okCount}/${results.length} ok)`,
+                summary: `${summary} (${okCount}/${results.length} ok${auditIssues.length > 0 ? ` · ${auditIssues.length} issue(s)` : ""})`,
                 ok: okCount === results.length && results.length > 0,
               });
               send("doc", { doc, memory });
@@ -516,6 +519,7 @@ export async function POST(req: Request) {
                   total: results.length,
                   activeFloorId: doc.activeFloorId,
                   ...(failed.length > 0 ? { errors: failed.slice(0, 15) } : {}),
+                  ...(auditIssues.length > 0 ? { auditIssues } : { auditIssues: [] }),
                   results: results.slice(0, 40),
                 }),
               });

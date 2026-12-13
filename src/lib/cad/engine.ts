@@ -1066,6 +1066,7 @@ export function auditGeometry(doc: CadDocument): GeometryIssue[] {
     const walls = floor.entities.filter((e): e is WallEntity => e.type === "wall");
     const openings = floor.entities.filter((e): e is OpeningEntity => e.type === "opening");
     const fixtures = floor.entities.filter((e): e is FixtureEntity => e.type === "fixture");
+    const rooms = floor.entities.filter((e): e is RoomEntity => e.type === "room");
     const columns = floor.entities.filter((e) => e.type === "column");
 
     // 1. Overlapping openings on the same wall
@@ -1156,6 +1157,146 @@ export function auditGeometry(doc: CadDocument): GeometryIssue[] {
             floorId: floor.id,
             handles: [fx.handle],
             message: `Fixture #${fx.handle} (${fx.kind}) extends outside exterior walls (${minX.toFixed(1)}..${maxX.toFixed(1)}, ${minY.toFixed(1)}..${maxY.toFixed(1)}).`,
+          });
+        }
+      }
+    }
+
+    // 3c. Overlapping room boxes (e.g. slapping a HALLWAY label on top of KITCHEN)
+    for (let i = 0; i < rooms.length; i++) {
+      for (let j = i + 1; j < rooms.length; j++) {
+        const a = rooms[i];
+        const b = rooms[j];
+        const ox = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+        const oy = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+        if (ox > 0.3 && oy > 0.3) {
+          issues.push({
+            severity: "warning",
+            floorId: floor.id,
+            handles: [a.handle, b.handle],
+            message: `Rooms "${a.name}" (#${a.handle}) and "${b.name}" (#${b.handle}) overlap (${round2(ox)}m × ${round2(oy)}m). Carve distinct non-overlapping room zones.`,
+          });
+        }
+      }
+    }
+
+    // 3d. Room walkability / reachability graph (BFS from entry door or stair)
+    if (rooms.length >= 2) {
+      const pointInRoom = (px: number, py: number, pad = 0.15): RoomEntity | undefined =>
+        rooms.find(
+          (r) =>
+            px >= r.x - pad &&
+            px <= r.x + r.width + pad &&
+            py >= r.y - pad &&
+            py <= r.y + r.height + pad
+        );
+
+      const adj = new Map<string, Set<string>>();
+      for (const r of rooms) adj.set(r.handle, new Set());
+      const startHandles = new Set<string>();
+
+      for (const o of openings) {
+        if (o.kind === "window") continue;
+        const w = walls.find((x) => x.handle === o.wallHandle);
+        if (!w) continue;
+        const len = Math.hypot(w.x2 - w.x1, w.y2 - w.y1);
+        if (len < 0.05) continue;
+        const ux = (w.x2 - w.x1) / len;
+        const uy = (w.y2 - w.y1) / len;
+        const nx = -uy;
+        const ny = ux;
+        const mid = o.offset + o.width / 2;
+        const mx = w.x1 + ux * mid;
+        const my = w.y1 + uy * mid;
+
+        const rA = pointInRoom(mx + nx * 0.45, my + ny * 0.45, 0.2);
+        const rB = pointInRoom(mx - nx * 0.45, my - ny * 0.45, 0.2);
+
+        if (w.kind === "exterior") {
+          if (rA) startHandles.add(rA.handle);
+          if (rB) startHandles.add(rB.handle);
+        } else if (rA && rB && rA.handle !== rB.handle) {
+          adj.get(rA.handle)?.add(rB.handle);
+          adj.get(rB.handle)?.add(rA.handle);
+        }
+      }
+
+      // Also connect rooms that touch along an open unwalled boundary
+      const wallBlocksSegment = (x1: number, y1: number, x2: number, y2: number): boolean => {
+        const mx = (x1 + x2) / 2;
+        const my = (y1 + y2) / 2;
+        return walls.some((w) => {
+          const wLen = Math.hypot(w.x2 - w.x1, w.y2 - w.y1);
+          if (wLen < 0.05) return false;
+          const ux = (w.x2 - w.x1) / wLen;
+          const uy = (w.y2 - w.y1) / wLen;
+          const dx = mx - w.x1;
+          const dy = my - w.y1;
+          const proj = dx * ux + dy * uy;
+          const perp = Math.abs(dx * -uy + dy * ux);
+          return perp < 0.25 && proj >= -0.1 && proj <= wLen + 0.1;
+        });
+      };
+
+      for (let i = 0; i < rooms.length; i++) {
+        for (let j = i + 1; j < rooms.length; j++) {
+          const a = rooms[i];
+          const b = rooms[j];
+          // Shared vertical edge
+          const yLo = Math.max(a.y, b.y);
+          const yHi = Math.min(a.y + a.height, b.y + b.height);
+          if (yHi - yLo >= 0.8) {
+            if (Math.abs(a.x + a.width - b.x) < 0.28 && !wallBlocksSegment(a.x + a.width, yLo, a.x + a.width, yHi)) {
+              adj.get(a.handle)?.add(b.handle);
+              adj.get(b.handle)?.add(a.handle);
+            } else if (Math.abs(b.x + b.width - a.x) < 0.28 && !wallBlocksSegment(b.x + b.width, yLo, b.x + b.width, yHi)) {
+              adj.get(a.handle)?.add(b.handle);
+              adj.get(b.handle)?.add(a.handle);
+            }
+          }
+          // Shared horizontal edge
+          const xLo = Math.max(a.x, b.x);
+          const xHi = Math.min(a.x + a.width, b.x + b.width);
+          if (xHi - xLo >= 0.8) {
+            if (Math.abs(a.y + a.height - b.y) < 0.28 && !wallBlocksSegment(xLo, a.y + a.height, xHi, a.y + a.height)) {
+              adj.get(a.handle)?.add(b.handle);
+              adj.get(b.handle)?.add(a.handle);
+            } else if (Math.abs(b.y + b.height - a.y) < 0.28 && !wallBlocksSegment(xLo, b.y + b.height, xHi, b.y + b.height)) {
+              adj.get(a.handle)?.add(b.handle);
+              adj.get(b.handle)?.add(a.handle);
+            }
+          }
+        }
+      }
+
+      // Upper floors start from stair landing room if no exterior door
+      if (startHandles.size === 0) {
+        for (const st of fixtures.filter((f) => f.kind === "stairs")) {
+          const r = pointInRoom(st.x + st.width / 2, st.y + st.height / 2, 0.5);
+          if (r) startHandles.add(r.handle);
+        }
+      }
+      if (startHandles.size === 0) startHandles.add(rooms[0].handle);
+
+      const visited = new Set<string>(startHandles);
+      const queue = [...startHandles];
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        for (const nxt of adj.get(cur) ?? []) {
+          if (!visited.has(nxt)) {
+            visited.add(nxt);
+            queue.push(nxt);
+          }
+        }
+      }
+
+      for (const r of rooms) {
+        if (!visited.has(r.handle)) {
+          issues.push({
+            severity: "warning",
+            floorId: floor.id,
+            handles: [r.handle],
+            message: `Room "${r.name}" (#${r.handle}) is trapped/unreachable from the entry — add a door, passage, or hallway connecting it.`,
           });
         }
       }

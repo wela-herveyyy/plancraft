@@ -134,4 +134,27 @@ describe("CADcraft-style TypeScript CAD engine", () => {
       else g.window = prev;
     }
   });
+
+  it("flags trapped/unreachable rooms, overlapping room labels, and stairs protruding outside exterior walls", () => {
+    const { doc } = executeCommands(createEmptyDocument("Broken Layout"), [
+      { cmd: "new_drawing", params: { title: "Broken Layout", width: 12, height: 6, levelName: "GROUND FLOOR" } },
+      { cmd: "wall", params: { handle: "ws", x1: 0.1, y1: 0.1, x2: 11.9, y2: 0.1, kind: "exterior" } },
+      { cmd: "wall", params: { handle: "wn", x1: 0.1, y1: 5.9, x2: 11.9, y2: 5.9, kind: "exterior" } },
+      { cmd: "wall", params: { handle: "ww", x1: 0.1, y1: 0.1, x2: 0.1, y2: 5.9, kind: "exterior" } },
+      { cmd: "wall", params: { handle: "we", x1: 11.9, y1: 0.1, x2: 11.9, y2: 5.9, kind: "exterior" } },
+      // Solid interior wall trapping BEDROOM 1 with no door
+      { cmd: "wall", params: { handle: "w-trap", x1: 7.0, y1: 0.1, x2: 7.0, y2: 5.9, kind: "interior" } },
+      { cmd: "door", params: { handle: "d-entry", wallHandle: "ws", offset: 2.0, width: 0.9, swing: "in-left" } },
+      { cmd: "room", params: { handle: "r-liv", name: "LIVING", x: 0.2, y: 0.2, width: 6.7, height: 5.6 } },
+      { cmd: "room", params: { handle: "r-hall-dup", name: "HALLWAY", x: 3.0, y: 2.0, width: 2.0, height: 1.2 } },
+      { cmd: "room", params: { handle: "r-bed1", name: "BEDROOM 1", x: 7.1, y: 0.2, width: 4.7, height: 5.6 } },
+      // Stair protruding past north wall (y=5.9)
+      { cmd: "stairs", params: { handle: "st-out", x: 4.0, y: 3.8, width: 2.2, height: 3.0, layout: "u-shape", direction: "up" } },
+    ]);
+
+    const msgs = auditGeometry(doc).map((i) => i.message);
+    expect(msgs.some((m) => /BEDROOM 1.*trapped\/unreachable/i.test(m))).toBe(true);
+    expect(msgs.some((m) => /LIVING.*HALLWAY.*overlap/i.test(m))).toBe(true);
+    expect(msgs.some((m) => /extends outside exterior walls/i.test(m))).toBe(true);
+  });
 });

@@ -1,6 +1,9 @@
 import { exportBuildingToDxf } from "@/lib/floorplan/dxf";
-import type { BuildingDesignPlan } from "@/lib/floorplan/parametric";
-import { validateBuildingPlan, type BuildingPlan } from "@/lib/floorplan/schema";
+import {
+  validateBuildingPlan,
+  type BuildingDesignPlan,
+  type BuildingPlan,
+} from "@/lib/floorplan/schema";
 
 export interface StoredChatMessage {
   id: string;

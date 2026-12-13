@@ -21,12 +21,8 @@ import {
   type WorkspaceMode,
 } from "@/components/FloorplanCanvas";
 import { compileBuildingPlan } from "@/lib/floorplan/geometry";
-import type {
-  ArchitecturalSpec,
-  BuildingDesignPlan,
-} from "@/lib/floorplan/parametric";
 import type { ChatJob } from "@/lib/chat-jobs";
-import type { BuildingPlan } from "@/lib/floorplan/schema";
+import type { BuildingDesignPlan, BuildingPlan } from "@/lib/floorplan/schema";
 import {
   cacheDxfForBuilding,
   createBlankProject,
@@ -166,7 +162,7 @@ export function FloorplanStudio({
   const [attachments, setAttachments] = useState<string[]>([]);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
-  const [planFirst, setPlanFirst] = useState(true);
+  const [planFirst, setPlanFirst] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [activeJob, setActiveJob] = useState<ChatJob | null>(null);
   const [stepsExpanded, setStepsExpanded] = useState(true);
@@ -572,7 +568,7 @@ export function FloorplanStudio({
     async (
       text: string,
       images: string[] = [],
-      opts?: { phase?: "plan" | "build"; approvedSpec?: Partial<ArchitecturalSpec> }
+      opts?: { phase?: "plan" | "build"; approvedPlan?: BuildingDesignPlan }
     ) => {
       const trimmed =
         text.trim() ||
@@ -619,7 +615,7 @@ export function FloorplanStudio({
             message: trimmed,
             ...(images.length > 0 ? { images } : {}),
             phase,
-            ...(opts?.approvedSpec ? { approvedSpec: opts.approvedSpec } : {}),
+            ...(opts?.approvedPlan ? { approvedPlan: opts.approvedPlan } : {}),
             building,
             activeFloorId,
           }),
@@ -1278,7 +1274,7 @@ export function FloorplanStudio({
                                 </h3>
                               </div>
                               <p className="font-mono-tabular mt-0.5 text-[11px] text-[var(--pc-on-surface-variant)]">
-                                {msg.plan.spec.width.toFixed(1)}m × {msg.plan.spec.height.toFixed(1)}m · {msg.plan.floors.length} Floor{msg.plan.floors.length > 1 ? "s" : ""} · {msg.plan.totalAreaSqm} m²
+                                {msg.plan.width.toFixed(1)}m × {msg.plan.height.toFixed(1)}m · {msg.plan.floors.length} Floor{msg.plan.floors.length > 1 ? "s" : ""} · {msg.plan.totalAreaSqm} m²
                               </p>
                             </div>
                             <span className="shrink-0 rounded-full bg-[#0ea5e9]/15 px-2 py-0.5 text-[11px] font-semibold text-[var(--pc-primary)]">
@@ -1325,7 +1321,7 @@ export function FloorplanStudio({
                                 void sendMessage(
                                   `Approve architectural plan and build ${msg.plan?.title ?? "CAD blueprint"}.`,
                                   [],
-                                  { phase: "build", approvedSpec: msg.plan?.spec }
+                                  { phase: "build", approvedPlan: msg.plan }
                                 )
                               }
                               className="inline-flex items-center gap-1 rounded bg-[#1d4ed8] px-3 py-1.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"

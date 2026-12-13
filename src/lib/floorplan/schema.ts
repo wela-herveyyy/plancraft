@@ -129,6 +129,29 @@ export interface BuildingPlan {
   floors: FloorLevel[];
 }
 
+export interface FloorPlanSummary {
+  floorNumber: number;
+  levelName: string;
+  elevation: number;
+  rooms: string[];
+  doorsCount: number;
+  windowsCount: number;
+  furniture: string[];
+  plumbing: string[];
+  hasStairs: boolean;
+  stairNote?: string;
+}
+
+export interface BuildingDesignPlan {
+  title: string;
+  summary: string;
+  width: number;
+  height: number;
+  totalAreaSqm: number;
+  structuralNote: string;
+  floors: FloorPlanSummary[];
+}
+
 const VALID_SWINGS = new Set<DoorSwing>([
   "in-left",
   "in-right",

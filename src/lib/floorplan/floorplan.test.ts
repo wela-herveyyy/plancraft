@@ -8,7 +8,6 @@ import {
 } from "./collisions";
 import { exportBuildingToDxf, exportToDxf } from "./dxf";
 import { compileBuildingPlan, compileFloorplan } from "./geometry";
-import { applyLocalEdit } from "./local-editor";
 import {
   BUILDING_PRESETS,
   PRESET_2BR_APARTMENT,
@@ -29,13 +28,8 @@ import {
   describeDraftStreamProgress,
   getChatJob,
   parseChatRequestBody,
-  runFloorplanGeneration,
   startChatJob,
 } from "../chat-jobs";
-import {
-  generateParametricBuilding,
-  parseSpecFromPrompt,
-} from "./parametric";
 
 describe("multi-floor BuildingPlan schema & preservation merge", () => {
   it("validates all building presets including the 2-storey house", () => {
@@ -161,28 +155,6 @@ describe("side-by-side compiler & multi-floor DXF export", () => {
     expect(dxf).toContain("A-FURN");
     expect(dxf.trimEnd().endsWith("EOF")).toBe(true);
     expect(exportToDxf(PRESET_2BR_APARTMENT).trimEnd().endsWith("EOF")).toBe(true);
-  });
-});
-
-describe("local fallback editor", () => {
-  it("builds a full BuildingPlan from a blank project (null)", () => {
-    const built = applyLocalEdit(
-      "Design a proposed two-storey 8m x 9m house",
-      null
-    );
-    expect(built.building.floors.length).toBe(2);
-    expect(validateBuildingPlan(built.building).ok).toBe(true);
-  });
-
-  it("appends a second floor without erasing floor 1", () => {
-    const res = applyLocalEdit("can you make another floor? with 3 br", PRESET_2BR_BUILDING);
-    expect(res.building.floors.length).toBe(2);
-    expect(res.building.floors[0]).toEqual(PRESET_2BR_BUILDING.floors[0]);
-    expect(res.building.floors[1].rooms.length).toBeGreaterThanOrEqual(4);
-    expect(validateBuildingPlan(res.building).ok).toBe(true);
-    for (const fl of res.building.floors) {
-      expect(checkFloorBuildability(fl)).toEqual([]);
-    }
   });
 });
 
@@ -440,7 +412,7 @@ describe("resilient dimensions & server background chat jobs", () => {
     }
   });
 
-  it("runs server background chat job and reports progress steps + result", async () => {
+  it("reports a clean error without template fallback when OPENAI_API_KEY is missing", async () => {
     const prevKey = process.env.OPENAI_API_KEY;
     delete process.env.OPENAI_API_KEY;
     try {
@@ -458,9 +430,8 @@ describe("resilient dimensions & server background chat jobs", () => {
         latest = getChatJob(job.id);
       }
 
-      expect(latest?.status).toBe("done");
-      expect(latest?.steps.every((s) => s.status === "done")).toBe(true);
-      expect(latest?.result?.building?.floors.length).toBeGreaterThanOrEqual(1);
+      expect(latest?.status).toBe("error");
+      expect(latest?.error).toContain("OPENAI_API_KEY is not configured");
     } finally {
       if (prevKey !== undefined) {
         process.env.OPENAI_API_KEY = prevKey;
@@ -573,7 +544,7 @@ describe("resilient dimensions & server background chat jobs", () => {
       "Placing furniture, plumbing & stairs"
     );
     expect(describeDraftStreamProgress('{"columns":[],"fixtures":[', 0, 1)).toContain(
-      "(attempt 2/3)"
+      "(attempt 2/2)"
     );
   });
 
@@ -630,31 +601,7 @@ describe("resilient dimensions & server background chat jobs", () => {
   });
 });
 
-describe("CADcraft-grade parametric floorplan generator", () => {
-  it("generates zero-violation CAD plans across residential, multi-storey, studio, and office specs", () => {
-    const specs = [
-      { width: 11, height: 8, floors: 1, style: "residential" as const, bedrooms: 2 },
-      { width: 12, height: 9, floors: 1, style: "residential" as const, bedrooms: 3 },
-      { width: 8, height: 9, floors: 2, style: "residential" as const, bedrooms: 3 },
-      { width: 10, height: 10, floors: 2, style: "residential" as const, bedrooms: 3 },
-      { width: 8, height: 6, floors: 1, style: "studio" as const, bedrooms: 1 },
-      { width: 12, height: 8, floors: 1, style: "office" as const, bedrooms: 0 },
-    ];
-
-    for (const spec of specs) {
-      const building = generateParametricBuilding(spec);
-      expect(validateBuildingPlan(building).ok).toBe(true);
-      expect(checkBuildingBuildability(building)).toEqual([]);
-    }
-
-    const parsed = parseSpecFromPrompt("Design a 12m x 9m two-storey house with 3 bedrooms and slabs");
-    expect(parsed.width).toBe(12);
-    expect(parsed.height).toBe(9);
-    expect(parsed.floors).toBe(2);
-    expect(parsed.bedrooms).toBe(3);
-    expect(parsed.includeSlabs).toBe(true);
-  });
-
+describe("chat request parsing (images & optional plan-first)", () => {
   it("parses image attachments cleanly and allows image-only chat submissions", () => {
     const validImg = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
     const imageOnly = parseChatRequestBody({
@@ -672,61 +619,39 @@ describe("CADcraft-grade parametric floorplan generator", () => {
     expect(empty.ok).toBe(false);
   });
 
-  it("supports 3-storey Office and Residential plans and Plan-First -> Approve & Build workflow", async () => {
-    const office3F = generateParametricBuilding({
+  it("preserves phase and approvedPlan in chat request body", () => {
+    const samplePlan = {
+      title: "3-Storey Office",
+      summary: "Three-level workspace",
       width: 12,
       height: 9,
-      floors: 3,
-      style: "office",
-      bedrooms: 0,
+      totalAreaSqm: 324,
+      structuralNote: "RC grid",
+      floors: [
+        {
+          floorNumber: 1,
+          levelName: "GROUND FLOOR",
+          rooms: ["OPEN WORKSPACE", "LOBBY"],
+          doorsCount: 3,
+          windowsCount: 4,
+          furniture: ["Desks"],
+          plumbing: ["Restroom"],
+          hasStairs: true,
+        },
+      ],
+    };
+
+    const parsed = parseChatRequestBody({
+      message: "Approve architectural plan",
+      phase: "build",
+      approvedPlan: samplePlan,
+      building: null,
     });
-    expect(office3F.floors.length).toBe(3);
-    expect(validateBuildingPlan(office3F).ok).toBe(true);
-    expect(checkBuildingBuildability(office3F)).toEqual([]);
-
-    const house3F = generateParametricBuilding({
-      width: 9,
-      height: 9,
-      floors: 3,
-      style: "residential",
-      bedrooms: 3,
-    });
-    expect(house3F.floors.length).toBe(3);
-    expect(validateBuildingPlan(house3F).ok).toBe(true);
-    expect(checkBuildingBuildability(house3F)).toEqual([]);
-
-    const prevKey = process.env.OPENAI_API_KEY;
-    delete process.env.OPENAI_API_KEY;
-    try {
-      const planRes = await runFloorplanGeneration({
-        message: "Build a 3-floor office 12m x 9m",
-        building: null,
-        activeFloorId: "floor-1",
-        phase: "plan",
-      });
-      expect(planRes.action).toBe("propose_plan");
-      expect(planRes.building).toBeNull();
-      expect(planRes.plan?.floors.length).toBe(3);
-      expect(planRes.plan?.floors[0].rooms).toContain("OPEN WORKSPACE");
-      expect(planRes.plan?.floors[2].rooms).toContain("BOARDROOM");
-      expect(planRes.plan?.floors[0].hasStairs).toBe(true);
-
-      const buildRes = await runFloorplanGeneration({
-        message: "Approve plan",
-        building: null,
-        activeFloorId: "floor-1",
-        phase: "build",
-        approvedSpec: planRes.plan?.spec,
-      });
-      expect(buildRes.action).toBe("replace_building");
-      expect(buildRes.building?.floors.length).toBe(3);
-      if (buildRes.building) {
-        expect(checkBuildingBuildability(buildRes.building)).toEqual([]);
-      }
-    } finally {
-      if (prevKey !== undefined) {
-        process.env.OPENAI_API_KEY = prevKey;
-      }
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.data.phase).toBe("build");
+      expect(parsed.data.approvedPlan?.title).toBe("3-Storey Office");
+      expect(parsed.data.approvedPlan?.floors.length).toBe(1);
     }
   });
 });

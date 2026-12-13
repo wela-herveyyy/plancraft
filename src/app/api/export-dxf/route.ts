@@ -1,57 +1,25 @@
 import { NextResponse } from "next/server";
-import { getServerSession } from "@/lib/auth";
-import { exportBuildingToDxf } from "@/lib/floorplan/dxf";
-import {
-  floorplanToBuilding,
-  validateBuildingPlan,
-  validateFloorplan,
-  type BuildingPlan,
-} from "@/lib/floorplan/schema";
+import { exportDocumentToDxf } from "@/lib/cad/dxf";
+import type { CadDocument } from "@/lib/cad/types";
 
 export async function POST(req: Request) {
-  const session = await getServerSession(req.headers);
-  if (!session) {
-    return NextResponse.json(
-      { error: "Unauthorized. Please unlock with your passkey." },
-      { status: 401 }
-    );
-  }
-
-  let body: { building?: unknown; floorplan?: unknown };
   try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 });
-  }
-
-  let building: BuildingPlan;
-  if (body.building) {
-    const validated = validateBuildingPlan(body.building);
-    if (!validated.ok) {
-      return NextResponse.json({ error: validated.error }, { status: 400 });
+    const body = (await req.json()) as { doc?: CadDocument };
+    if (!body.doc || !Array.isArray(body.doc.floors)) {
+      return NextResponse.json({ error: "Invalid CAD document." }, { status: 400 });
     }
-    building = validated.data;
-  } else {
-    const validated = validateFloorplan(body.floorplan);
-    if (!validated.ok) {
-      return NextResponse.json({ error: validated.error }, { status: 400 });
-    }
-    building = floorplanToBuilding(validated.data);
-  }
-
-  const dxf = exportBuildingToDxf(building);
-  const slug =
-    building.title
+    const dxf = exportDocumentToDxf(body.doc);
+    const slug = (body.doc.title || "blueprint")
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-|-$/g, "") || "floorplan";
-
-  return new NextResponse(dxf, {
-    status: 200,
-    headers: {
-      "Content-Type": "application/dxf; charset=utf-8",
-      "Content-Disposition": `attachment; filename="${slug}.dxf"`,
-      "Cache-Control": "no-store",
-    },
-  });
+      .replace(/^-|-$/g, "");
+    return new NextResponse(dxf, {
+      headers: {
+        "Content-Type": "application/dxf; charset=utf-8",
+        "Content-Disposition": `attachment; filename="${slug || "blueprint"}.dxf"`,
+      },
+    });
+  } catch {
+    return NextResponse.json({ error: "Failed to export DXF." }, { status: 500 });
+  }
 }
